@@ -18,6 +18,10 @@ import { dateOf, dayOfYear, hourAt, losAngelesDate, SOLAR_YEAR, solarNoon, trueN
 import type { Facts, Label, Meta, View } from './types';
 import { $, coarsePointer, dataUrl, ease, el, fetchJson, setDataAssets } from './util';
 import { LOD_DEBUG_COLORS, makeUniforms, makeVoxelMaterial } from './voxelMaterial';
+import { Meshlets } from './v2/meshlets';
+import { FarField } from './v2/farField';
+import { VisibilityBuffer } from './v2/visibility';
+import { ClusterOcclusion } from './v2/occlusion';
 import './style.css';
 
 declare global {
@@ -29,12 +33,17 @@ const TODAY = dayOfYear(losAngelesDate());
 const DAYS = { midsummer: 172, midwinter: 355, today: TODAY };
 
 const qs = new URLSearchParams(location.search);
+// ?renderer=v2 selects the meshlet renderer (research); anything else keeps the v1 renderer.
+const meshlets = qs.get('renderer') === 'v2' ? new Meshlets() : null;
+const blurLod = Math.max(0, +(qs.get('blurlod') ?? 0) || 0);
 const performanceProfile = resolvePerformanceProfile(qs, coarsePointer() && Math.min(screen.width, screen.height) < 600);
 const renderer = makeRenderer();
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(28, innerWidth / innerHeight, 0.5, 9000);
 const controls = makeControls();
 const post = makePost(renderer, scene, camera);
+let farField: FarField | null = null;
+let visibility: VisibilityBuffer | null = null;
 // Zero-index draw: Three uploads attributes while preparing the render list, but draws no pixels.
 // This spreads hidden replacement uploads across frames before an atomic LOD switch.
 const uploadScene = new THREE.Scene();
@@ -52,6 +61,9 @@ function prepareTile(mesh:THREE.Mesh) {
 const daylight = new Daylight(renderer, scene, performanceProfile.shadows);
 renderer.domElement.addEventListener('webglcontextlost',()=>{
   daylight.contextLost();
+  meshlets?.pool.contextLost();
+  farField?.dispose();
+  visibility?.dispose();
   scene.traverse(object=>{
     if(object instanceof THREE.Mesh || object instanceof THREE.Points) object.geometry.dispose();
   });
@@ -82,8 +94,9 @@ lodLegend.hidden = true;
 function applyDebugLod() {
   renderDirty = true;
   if (!streamer || !uniforms) return;
-  if (debugLod) lodMaterials ??= new Map(LOD_DEBUG_COLORS.map(([s, color]) => [s, makeVoxelMaterial(uniforms!, streamer!.packed, color, performanceProfile)]));
-  if (debugLod) lodFoliageMaterial ??= makeVoxelMaterial(uniforms, streamer.packed, LOD_DEBUG_COLORS[0][1], performanceProfile);
+  const mode = meshlets ? 'pool' as const : streamer.packed;
+  if (debugLod) lodMaterials ??= new Map(LOD_DEBUG_COLORS.map(([s, color]) => [s, makeVoxelMaterial(uniforms!, mode, color, performanceProfile)]));
+  if (debugLod) lodFoliageMaterial ??= makeVoxelMaterial(uniforms, mode, LOD_DEBUG_COLORS[0][1], performanceProfile);
   streamer.setDebugMaterials(debugLod ? lodMaterials : null, debugLod ? lodFoliageMaterial : null);
 }
 
@@ -252,10 +265,23 @@ async function boot() {
   const meta = await fetchJson<Meta>(dataUrl('meta.json'));
   setDataAssets(meta.assets);
   uniforms = makeUniforms(meta);
-  const packed = qs.get('geometry') !== 'expanded';
-  streamer = new TileStreamer(meta, makeVoxelMaterial(uniforms, packed, undefined, performanceProfile), scene, packed, performanceProfile.streaming);
+  const packed = meshlets ? 'pool' as const : qs.get('geometry') !== 'expanded';
+  if (meshlets) uniforms.uQuadPool = meshlets.pool.uniform;
+  streamer = new TileStreamer(meta, makeVoxelMaterial(uniforms, packed, undefined, performanceProfile), scene, packed !== false, performanceProfile.streaming, meshlets);
   // Diagnostic comparisons: 1 uses visible detail; 2/4/8 cap distant casters.
   shadowTiles = new ShadowTiles(streamer, meta, renderer, scene, performanceProfile.shadows.minimumLevel, performanceProfile.shadows);
+  if (meshlets) {
+    const sun = scene.children.find((o): o is THREE.DirectionalLight => o instanceof THREE.DirectionalLight)!;
+    shadowTiles.beforeShadow = (proxies) => meshlets.cullLight(proxies, sun);
+    farField = new FarField(scene, camera, streamer.group, () => camera.position.distanceTo(controls.target));
+    farField.enabled = qs.get('farfield') === '1';
+    farField.install(post.composer.passes[0] as never);
+    // ?vis=1: visibility-buffer (deferred) shading; ?occlusion=1 adds two-phase GPU cluster occlusion.
+    visibility = new VisibilityBuffer(scene, camera, streamer.group, sun, uniforms, () => streamer!.foliageInUse, performanceProfile,
+      qs.get('occlusion') === '1' ? new ClusterOcclusion() : null);
+    visibility.enabled = qs.get('vis') === '1';
+    visibility.install(post.composer.passes[0] as never);
+  }
   applyDebugLod();
   world = nav.world = streamer.world;
   map.set(new THREE.Vector3(0, 0, 0), new THREE.Vector3(meta.W, meta.H, meta.D));
@@ -283,7 +309,9 @@ async function boot() {
   const minimumLevel = streamer.levels.find(s => s <= performanceProfile.lod.minimumLevel) ?? 1;
   city = await installCity({ streamer, uniforms, meta, scene, shadowTiles, focus: () => controls.target, camera, caption: new Caption(bar.el), level,
     onCastersChanged: () => daylight.invalidateShadow(),
-    light: () => daylight.copyDirection(selectionLight), height: () => renderer.domElement.height, minimumLevel, profile: performanceProfile });
+    light: () => daylight.copyDirection(selectionLight), height: () => renderer.domElement.height, minimumLevel, profile: performanceProfile,
+    // v2 blur-aware LOD: detail the depth blur hides is not refined (?blurlod=weight, e.g. 0.5; off by default).
+    detail: meshlets && blurLod > 0 ? (d: number) => 1 + blurLod * post.blurAt(d) : null });
   obstructionLights = new ObstructionLights(scene, meta, level || 1);
   labels = new Labels(meta.labels ?? [], onLabel);
   labels.gate = city.gate;
@@ -336,6 +364,7 @@ renderer.setAnimationLoop((now) => {
     daylight.sky.eyeElevation = camera.position.y + elevationBase;
     daylight.fitShadow(controls.target, camera, viewDist, map);
     if (city) obstructionLights?.update((now - t0) / 1000, daylight.night, renderer.getPixelRatio(), city.gate, city.levelAt);
+    if (meshlets && streamer) meshlets.cullCamera(streamer.group.children as THREE.Mesh[], camera, renderer.domElement.height);
     post.composer.render();
     drawnWorld.copy(camera.matrixWorld); drawnProjection.copy(camera.projectionMatrix); drawnTarget.copy(controls.target);
     drawnVisibility = visibility; renderDirty = false;
@@ -346,4 +375,11 @@ renderer.setAnimationLoop((now) => {
   stats.update(now, streamer, camera, rendered);
 });
 
-window.__three = { performanceProfile, camera, controls, nav, bar, scene, renderer, flyTo, setHour, setDay, map, daylight, post, frameAll };
+window.__three = { performanceProfile, meshlets, get farField() { return farField; }, get visibility() { return visibility; }, camera, controls, nav, bar, scene, renderer, flyTo, setHour, setDay, map, daylight, post, frameAll };
+
+// In-browser render benchmark (?bench=1): for devices the Playwright harness cannot drive (src/bench/benchMode.ts).
+if (qs.has('bench')) {
+  (window as unknown as { __bench: object }).__bench = { THREE, get streamer() { return streamer; }, get shadowTiles() { return shadowTiles; },
+    get uniforms() { return uniforms; }, get foliageMaterial() { return streamer?.foliageInUse; }, profile: performanceProfile };
+  void import('./bench/benchMode').then((m) => m.runBench(qs));
+}

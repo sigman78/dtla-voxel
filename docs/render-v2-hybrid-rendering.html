@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DTLA renderer v2: hybrid rendering research</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.65 system-ui,sans-serif}body{max-width:1120px;margin:40px auto;padding:0 24px}h1{line-height:1.2}h2{margin-top:2.5em}h3{margin-top:1.8em}a{color:#3689ce}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;vertical-align:top;border-bottom:1px solid #8885;padding:10px}th{background:#8881}td.n,th.n{text-align:right}code,pre{background:#8881}pre{padding:16px;overflow:auto}.lead{font-size:1.2em}.note{border-left:4px solid #3689ce;padding:12px 18px;background:#3689ce0b}.warn{border-left:4px solid #c9822b;padding:12px 18px;background:#c9822b10}.table{overflow-x:auto}small,.muted{opacity:.75}nav{display:flex;gap:18px;flex-wrap:wrap}li{margin:.45em 0}.good{font-weight:600}@media print{body{max-width:none;font-size:11px}a{color:inherit}table{break-inside:avoid}}
+</style>
+<h1>Renderer v2: meshlets and a visibility buffer pay off; WebGL2 occlusion does not</h1>
+<p class="lead">On the integrated GPU, the biggest measured win is cluster ("meshlet") culling plus deferred visibility-buffer shading. Together they cut scene GPU time by 63-70% against v1 on ordinary frames, with near-identical images. Frames that also re-render the shadow map improve by 47-54%. Blur-aware LOD adds up to 30% on views with strong depth of field. The win is not small, so no platform move is needed to get it: everything here runs in WebGL2. The next targets are the post chain and shadow-map updates, which now cost as much as the geometry. Occlusion culling helps only at street level. WebGL2 cannot bank it, but realistically it is worth about 20-30% of the street-level scene pass. That is a narrow case for a later WebGPU geometry pass, not a reason to move now. Rust/WASM is not indicated by any measurement.</p>
+<p>Research record, 5 December 2026, branch <code>research/render-v2</code> on <code>90bc1a6</code>. v1 remains the default and is unchanged. Everything new is opt-in with <code>?renderer=v2</code>, plus <code>&amp;vis=1</code> for the visibility buffer and <code>&amp;occlusion=1</code> for GPU occlusion. Pixel parity with v1 is not a goal; fidelity is measured against a supersampled reference instead. Raw aggregates: <a href="measurements/render-v2-hybrid.json">measurements/render-v2-hybrid.json</a>.</p>
+<nav><a href="#summary">Summary</a><a href="#method">Method</a><a href="#cost">Where time goes</a><a href="#meshlets">Meshlets</a><a href="#vis">Visibility buffer</a><a href="#lod">Lossy LOD</a><a href="#far">Far field / impostors</a><a href="#occlusion">Occlusion</a><a href="#rejected">Rejected</a><a href="#webgpu">WebGPU / Rust</a><a href="#devices">Other GPUs</a><a href="#validation">Validation</a><a href="#next">Next steps</a></nav>
+
+<h2 id="summary">Summary of results</h2>
+<p>Scene pass GPU milliseconds on the Intel UHD 770 (the GPU-bound device) at 1600 x 1000. The shadow map is cached, as it is in normal use; the forced column re-renders the 8192 shadow map every frame. Fidelity is mean 8x8 luma SSIM against the same view rendered at 2x2 supersampling (1.0 = identical).</p>
+<div class="table"><table>
+<tr><th>View</th><th class="n">v1</th><th class="n">v2 meshlets</th><th class="n">+ visibility buffer</th><th class="n">+ blur LOD 0.5</th><th class="n">Change vs v1</th><th class="n">Forced shadows v1 / v2+vis</th><th class="n">SSIM v1 / v2+vis</th></tr>
+<tr><td>Overview (default)</td><td class="n">43.2</td><td class="n">27.0</td><td class="n">16.1</td><td class="n">15.8</td><td class="n good">-63%</td><td class="n">69.5 / 37.0</td><td class="n">0.931 / 0.918</td></tr>
+<tr><td>Civic Center</td><td class="n">63.6</td><td class="n">35.1</td><td class="n">19.1</td><td class="n">16.2</td><td class="n good">-75%</td><td class="n">91.5 / 43.8</td><td class="n">0.916 / 0.910</td></tr>
+<tr><td>Bunker Hill</td><td class="n">82.3</td><td class="n">45.2</td><td class="n">26.5</td><td class="n">18.4</td><td class="n good">-78%</td><td class="n">109.6 / 50.3</td><td class="n">0.901 / 0.880</td></tr>
+<tr><td>Street level</td><td class="n">65.5</td><td class="n">35.5</td><td class="n">21.9</td><td class="n">21.6</td><td class="n good">-67%</td><td class="n">95.4 / 48.1</td><td class="n">0.962 / 0.953</td></tr>
+</table></div>
+<p>Whole frames, including SSAO, bloom, DOF and final composite (about 18-20 ms that v2 does not touch), go from 90 ms to 41 ms in Civic Center and from 111 ms to 49 ms in Bunker Hill.</p>
+<p><strong>Motion.</strong> The viewer redraws only when something changes, so camera motion is what counts. During orbit, zoom, pan and fly-to, the cached shadow map re-renders in 7-26% of frames (fit changes and newly streamed casters). Those frames cost the forced-shadow column: v1 to v2+vis is -47% (overview), -52% (Civic), -54% (Bunker Hill) and -50% (street). The other frames cost the cached column.</p>
+<p>v2 meshlets alone are lossless: identical pixels to v1 in the four bench views, and within 0.009 mean levels (0.01% of channels off by more than 8) across the parity-check views and LOD levels. The visibility buffer costs 0.006-0.021 SSIM against the reference; blur LOD 0.5 costs another 0.02-0.04 where DOF is strong (see <a href="#lod">lossy LOD</a>).</p>
+<div class="table"><table>
+<tr><th>Technique</th><th>Verdict</th><th>Evidence</th></tr>
+<tr><td>Meshlets: 64-quad clusters in one quad pool, CPU frustum + face-direction culling</td><td class="good">Adopt</td><td>-37..-46% scene vs v1, lossless. Direction culling is most of it.</td></tr>
+<tr><td>Visibility buffer (deferred shading from quad ids)</td><td class="good">Adopt</td><td>-38..-46% scene vs v2 on the iGPU; small SSIM cost. On the RTX 4080 at 4K: -21..-23% vs v1, -1..-13% vs v2.</td></tr>
+<tr><td>Blur-aware LOD (DOF blur radius divides detail demand)</td><td class="good">Adopt at 0.5</td><td>-12..-35% on DOF-heavy views, SSIM 0.96-0.98 vs unblurred LOD; no effect on street view.</td></tr>
+<tr><td>Global LOD scale 0.75</td><td>Per view</td><td>Free at street/Civic (SSIM 0.98-1.0) but 0.895 in the overview.</td></tr>
+<tr><td>Two-phase GPU occlusion (Hi-Z) in WebGL2</td><td>Do not ship</td><td>Net loss everywhere (+11..+20 ms on the iGPU): killed vertices still cost 57-70% of drawing them.</td></tr>
+<tr><td>Occlusion with real non-submission (needs indirect draw)</td><td>Later, street-level only</td><td>Ideal bound: street 21.9 -> 10.9 ms. With measured recall and test cost: about -19..-32% at street level, break-even in Bunker Hill, a loss in Civic.</td></tr>
+<tr><td>Half-resolution far field (mixed-resolution composite)</td><td>Reject</td><td>-12..+3% for SSIM 0.84 (v2: 0.90-0.92).</td></tr>
+<tr><td>Impostors / far-field replacement</td><td>Not pursued</td><td>Bound only: removing everything past 800 m saves 24-42 ms, but every view has close parallax.</td></tr>
+<tr><td>Depth prepass, half resolution, shadow LOD 8 m, minimum-pixel cluster cut</td><td>Reject</td><td>Slower, or large fidelity loss, or no gain (<a href="#rejected">details</a>).</td></tr>
+<tr><td>Rust/WASM</td><td>Not indicated</td><td>CPU per frame is 2-4 ms in JS; every measured limit is GPU-side.</td></tr>
+</table></div>
+
+<h2 id="method">Method</h2>
+<ul>
+<li>Hardware: one Windows machine with an Intel UHD 770 (ANGLE/D3D11) and an RTX 4080 (ANGLE/Vulkan). Headless Chromium through Playwright. Viewport 1600 x 1000, DPR 1, 13:00 on 2 November unless noted.</li>
+<li>Views: overview (default), Civic Center, Bunker Hill, and a street-level camera in the Historic Core looking up the grid. The street camera is a bench camera chosen for occlusion, not a saved viewpoint of the app. Streaming and tile selection are frozen after load, so every variant draws the same tiles. Variants are toggled inside one page in interleaved, alternately reversed rounds.</li>
+<li>Timing: <code>EXT_disjoint_timer_query_webgl2</code> around each composer pass; "scene" is the render pass (geometry, shadow map when it updates, sky). Two rounds of 3 s per variant on the iGPU. On the 4080, frames are rendered several times per animation frame to hold clocks up (six at 1600 x 1000, three at 4K). Even so, at 1600 x 1000 it is not GPU-bound, and its timers measured submission gaps (every variant summed to about 4.8 ms). Those rankings are excluded. 4080 numbers below are at 3840 x 2160.</li>
+<li>Fidelity: each variant's final image (after post) against a 2x2 supersampled forward v2 render (identical in content to v1), box-downsampled to the viewport. Lossy LOD knobs are compared against the same session without the knob. Mean absolute error, PSNR and 8x8 luma SSIM. v1 and v2 are both about 0.90-0.96 against this reference, because aliasing is their main error.</li>
+<li>Harness: <code>web/tools/bench-render.mjs</code> with the in-page half in <code>web/src/bench/benchPage.js</code>, summarized by <code>summarize-bench-render.mjs</code> and aggregated by <code>aggregate-bench-render.mjs</code>.</li>
+</ul>
+
+<h2 id="cost">Where the time goes</h2>
+<p>On the iGPU, scene time is dominated by fragment shading of very small triangles: 2x2-quad overshading on 1-2 px quads multiplies the expensive facade material. With a constant fragment shader, v2's scene drops from 27-44 ms to 9.2-15.6 ms. Shadow sampling is a minor part: not receiving shadows saves only 0.6-2.8 ms. A forced shadow-map update costs about 21-27 ms on the iGPU. That cost only appears when the cached map is invalidated (sun movement, new tiles), but then it is the single largest pass.</p>
+<p>The post chain (SSAO about 8-10 ms, bloom 3, DOF 2-3, final 4-5 on the iGPU) is untouched by this work. After v2 and the visibility buffer it is about half the frame, so it is now the next target on integrated GPUs.</p>
+
+<h2 id="meshlets">Meshlets (v2 geometry)</h2>
+<p>Each tile's 16-byte quad records are clusterized in the mesher worker into 64-quad clusters, grouped by face direction and Morton-ordered, with a box per cluster. All records live in one RGBA32UI texture pool. Each tile is one instanced draw whose instances are clusters; the vertex shader pulls its quad from the pool. Per pass, the CPU writes the cluster list: frustum and back-face plane for the camera, light frustum with sun-facing directions dropped for shadows.</p>
+<div class="table"><table>
+<tr><th>Civic Center, iGPU, cached</th><th class="n">Scene ms</th><th class="n">Triangles</th><th>Note</th></tr>
+<tr><td>v1 instanced 4-vertex quads</td><td class="n">63.1</td><td class="n">4.36 M</td><td>Baseline</td></tr>
+<tr><td>v1 expanded vertices</td><td class="n">52.7</td><td class="n">4.36 M</td><td>The old layout is faster on the iGPU</td></tr>
+<tr><td>v2, no culling</td><td class="n">56.3</td><td class="n">4.44 M</td><td>Pool pull costs slightly more than expanded vertices</td></tr>
+<tr><td>v2, face direction only</td><td class="n">41.3</td><td class="n">2.76 M</td><td>35-38% of quads face away from the camera</td></tr>
+<tr><td>v2, frustum only</td><td class="n">45.4</td><td class="n">3.30 M</td><td></td></tr>
+<tr><td>v2, both</td><td class="n">34.4</td><td class="n">2.01 M</td><td>Lossless (identical pixels)</td></tr>
+</table></div>
+<p>CPU list building costs 0.8-2.1 ms per frame in JavaScript. Memory: the pool reserved 16.7 M quads (268 MB of texture plus a 268 MB CPU mirror) for 8.26 M resident quads after a six-view fly-through. Dropping the mirror (rewriting from per-tile records on growth or context loss) and growing in smaller steps is a straightforward follow-up.</p>
+
+<h2 id="vis">Visibility buffer</h2>
+<p>The geometry pass writes only a quad id and a packed tile origin (RG32UI) plus depth. One full-screen pass then shades every pixel with the unchanged voxel material. Its varyings are rebuilt per pixel:</p>
+<ul>
+<li>The exact world position comes from the pixel ray against the quad's axis-aligned plane, snapped exactly onto the plane, as rasterized vertices are.</li>
+<li>Ambient occlusion is re-interpolated over the rasterizer's own triangle split.</li>
+<li>Screen derivatives for pattern anti-aliasing use hardware derivatives inside one plane, and analytic plane derivatives where a 2x2 block spans several quads.</li>
+</ul>
+<p>Each pixel is shaded once, so tiny triangles stop multiplying the material cost.</p>
+<div class="table"><table>
+<tr><th></th><th class="n">Overview</th><th class="n">Civic</th><th class="n">Bunker Hill</th><th class="n">Street</th></tr>
+<tr><td>iGPU scene ms: v2 -> vis</td><td class="n">27.0 -> 16.1</td><td class="n">35.1 -> 19.1</td><td class="n">45.2 -> 26.5</td><td class="n">35.5 -> 21.9</td></tr>
+<tr><td>iGPU forced shadows: v2 -> vis</td><td class="n">48.3 -> 37.0</td><td class="n">60.5 -> 43.8</td><td class="n">69.6 -> 50.3</td><td class="n">62.6 -> 48.1</td></tr>
+<tr><td>RTX 4080, 3840 x 2160: v1 / v2 / vis</td><td class="n">-</td><td class="n">4.01 / 3.64 / 3.18</td><td class="n">-</td><td class="n">4.40 / 3.45 / 3.40</td></tr>
+<tr><td>SSIM vs reference, 13:00: v2 / vis</td><td class="n">0.931 / 0.918</td><td class="n">0.916 / 0.910</td><td class="n">0.901 / 0.880</td><td class="n">0.962 / 0.953</td></tr>
+<tr><td>SSIM at 17:30 (low sun): v2 / vis</td><td class="n">-</td><td class="n">0.948 / 0.931</td><td class="n">0.911 / 0.887</td><td class="n">0.955 / 0.946</td></tr>
+<tr><td>SSIM at 20:30 (night): v2 / vis</td><td class="n">-</td><td class="n">0.947 / 0.926</td><td class="n">0.903 / 0.876</td><td class="n">0.950 / 0.940</td></tr>
+</table></div>
+<p>With both supersampled, the two paths agree to SSIM 0.974-0.997, so the shading itself matches. Matching it required lighting with the face normal: the forward tile material compiles <code>FLAT_SHADED</code> because it has no normal attribute. The remaining gap is aliasing of sub-pixel procedural patterns, worst on lit windows of stair-stepped tower facades at night. There most 2x2 blocks span two planes, and the substitute derivative is less accurate than forward rendering's helper-lane derivatives.</p>
+<p class="note">A quality mode comes almost for free: on the iGPU, the visibility buffer at 2x2 supersampling costs only 13-31% more scene time than forward v2 at native resolution (33.8 / 45.3 / 51.0 / 46.6 ms vs 27.0 / 35.1 / 45.2 / 35.5 ms). It reaches SSIM 0.983-0.997. The post chain at 4x pixels is the expensive part of that mode.</p>
+
+<h2 id="lod">Lossy LOD knobs</h2>
+<p>Scene ms on the iGPU with cached shadows, and SSIM against the same session without the knob. Blur LOD multiplies the screen-space error budget by <code>1 + w x blurRadius(d)</code>, using the depth-of-field shader's own blur radius. Detail is removed only where the image is already blurred.</p>
+<div class="table"><table>
+<tr><th>Setting</th><th class="n">Overview</th><th class="n">Civic</th><th class="n">Bunker Hill</th><th class="n">Street</th></tr>
+<tr><td>Base v2</td><td class="n">26.5</td><td class="n">33.6</td><td class="n">44.0</td><td class="n">35.1</td></tr>
+<tr><td>Blur LOD w = 0.5</td><td class="n">26.3 (1.000)</td><td class="n">29.5 (0.981)</td><td class="n">29.0 (0.957)</td><td class="n">35.1 (1.000)</td></tr>
+<tr><td>Blur LOD w = 1</td><td class="n">26.3 (0.998)</td><td class="n">25.3 (0.858)</td><td class="n">25.7 (0.858)</td><td class="n">32.7 (1.000)</td></tr>
+<tr><td>LOD scale 0.75</td><td class="n">19.7 (0.895)</td><td class="n">32.8 (0.999)</td><td class="n">35.1 (0.977)</td><td class="n">30.3 (1.000)</td></tr>
+<tr><td>LOD scale 0.5</td><td class="n">14.0 (0.721)</td><td class="n">26.3 (0.935)</td><td class="n">22.9 (0.891)</td><td class="n">22.1 (0.985)</td></tr>
+<tr><td>Blur 1 + scale 0.75</td><td class="n">17.8 (0.821)</td><td class="n">23.7 (0.777)</td><td class="n">22.3 (0.817)</td><td class="n">30.0 (0.999)</td></tr>
+</table></div>
+<p>Blur LOD 0.5 is the best general trade. LOD scale 0.75 is free in street and Civic views but visibly coarsens the overview, so it should depend on camera height or pitch rather than being global. The street-level savings from LOD scale with an unchanged image come from tiles that are occluded or out of view.</p>
+
+<h2 id="far">Far field and impostors</h2>
+<p>Upper bound first: dropping all geometry beyond 800 m (as if impostors were free) cuts the scene from 34 to 8 ms in Civic Center and from 45 to 3 ms in Bunker Hill. But every view here has buildings within a few hundred metres and parallax across the whole skyline, so a flat backdrop or impostor ring would replace geometry the camera clearly sees. The implemented variant renders tiles beyond a split distance into a half-resolution layer and depth-composites it. It changed scene time by only -12..+3% and costs SSIM 0.84 against the reference (v2: 0.90-0.92). Blur LOD reaches the same distant geometry with much less image cost. Impostors were therefore not built; the bound stays in the data as evidence.</p>
+
+<h2 id="occlusion">Occlusion culling</h2>
+<h3>How much is hidden</h3>
+<p>An exact oracle runs per-cluster box occlusion queries against the full depth buffer. It finds 0.7% of in-frustum cluster quads hidden in the overview, 11.4% in Civic Center, 27.5% in Bunker Hill and 81.1% at street level. Never submitting those clusters gives:</p>
+<div class="table"><table>
+<tr><th>iGPU scene ms</th><th class="n">Civic</th><th class="n">Bunker Hill</th><th class="n">Street</th></tr>
+<tr><td>v2 -> v2 with oracle culling</td><td class="n">34.9 -> 32.8</td><td class="n">45.5 -> 35.8</td><td class="n">36.1 -> 13.0</td></tr>
+<tr><td>vis -> vis with oracle culling</td><td class="n">19.1 -> 18.0</td><td class="n">26.7 -> 21.8</td><td class="n">22.2 -> 10.9</td></tr>
+</table></div>
+<h3>Two-phase GPU occlusion in WebGL2</h3>
+<p>Implemented without compute or indirect draws. Every cluster has a slot in two visibility-bit textures:</p>
+<ol>
+<li>Phase 1 draws last frame's visible clusters into the visibility buffer.</li>
+<li>A max-depth pyramid (Hi-Z) is built from that depth.</li>
+<li>One point per listed cluster tests its projected box and writes this frame's bit.</li>
+<li>Phase 2 draws the newly visible clusters.</li>
+</ol>
+<p>Culled clusters are rejected at the top of the vertex shader. Images are identical to the visibility buffer without occlusion, and it survives context loss and streaming churn. It is a net loss:</p>
+<div class="table"><table>
+<tr><th>iGPU scene ms (sync-timed run)</th><th class="n">Civic</th><th class="n">Street</th></tr>
+<tr><td>vis without occlusion</td><td class="n">22.1</td><td class="n">25.4</td></tr>
+<tr><td>Phase 1 only, bits frozen (draw visible, kill the rest)</td><td class="n">23.1</td><td class="n">26.4</td></tr>
+<tr><td>+ pyramid and cluster tests</td><td class="n">25.8</td><td class="n">28.9</td></tr>
+<tr><td>+ phase 2 resubmission (complete algorithm)</td><td class="n">35.5</td><td class="n">42.8</td></tr>
+</table></div>
+<p>Two measurements explain why.</p>
+<ul>
+<li><strong>Rejected vertices are not cheap.</strong> Submitting every cluster and killing all of them costs 9.5 ms (Civic) and 13.4 ms (street). Drawing them fully costs 16.7 and 19.2 ms above a tile-free floor. Killing is 57-70% of drawing because the geometry pass is bound by vertex invocations, not rasterization. Phase 2 has to resubmit everything, so it costs nearly a full geometry pass. The RTX 4080 at 4K shows the same pattern at a smaller scale (+1.5 ms).</li>
+<li><strong>The coarse test is conservative.</strong> Per cluster, the 2x2-texel Hi-Z test hides 11%, 17% and 17% of what the oracle hides in Civic, Bunker Hill and street, with zero false culls. Most street misses have sky inside their footprint. Sampling up to 8 x 8 texels would raise recall to 35/55/62%, and 16 x 16 to 46/70/79%. Tighter cluster bounds would add more.</li>
+</ul>
+<p>WebGL2 offers only one way to avoid submitting hidden clusters: read the bits back asynchronously and compact lists on the CPU, one or more frames late. During camera motion that leaves holes where geometry is disoccluded. The viewer redraws only when something changes, so motion frames are exactly the ones that matter. The prototype stays behind <code>&amp;occlusion=1</code> for research and should not ship. In WebGPU, the same two-phase algorithm can cull in a compute pass, compact surviving clusters, and draw them with one indirect draw per pass over the existing pool, with no readback.</p>
+
+<h2 id="rejected">Rejected or neutral</h2>
+<ul>
+<li><strong>Depth prepass:</strong> +13..+21% on the iGPU (cached shadows). The extra geometry pass costs more than the overdraw it saves, because overdraw is low after face-direction culling.</li>
+<li><strong>Half resolution:</strong> -15..-35% scene, but SSIM 0.73-0.85.</li>
+<li><strong>Shadow LOD 8 m:</strong> almost no gain even with forced updates (e.g. Civic 58.1 -> 56.8 ms) and SSIM 0.91-0.99. The 8192 shadow-map update looks fill or clear bound rather than geometry bound; not investigated further.</li>
+<li><strong>Minimum projected cluster size (4 px) and minimum shadow-caster size (8 m):</strong> no measurable effect.</li>
+<li><strong>Camera-culling shadow-casting tiles separately:</strong> drawn quads fell only 1.05 M -> 0.99 M in Civic; no time change.</li>
+</ul>
+
+<h2 id="webgpu">WebGPU, Rust/WASM and ray tracing</h2>
+<p>The question was whether a small win would justify moving to WebGPU or Rust/WASM. The win was not small, and it needed neither: meshlets, the visibility buffer and blur LOD all run in WebGL2. Ordered by measured remaining cost on the iGPU:</p>
+<ol>
+<li><strong>Shadow-map updates:</strong> 21-27 ms on the frames that need them (7-26% of motion frames). Doable in WebGL2 (smaller or cascaded maps, incremental caster updates).</li>
+<li><strong>Post chain:</strong> about 18-20 ms on every frame, now about half of it (SSAO 8-10 ms). Doable in WebGL2.</li>
+<li><strong>Occlusion at street level:</strong> worth realistically 4-7 ms of the 22 ms street scene; nothing in the overview or Civic Center. This is the only item that needs WebGPU.</li>
+</ol>
+<p><strong>WebGPU: later, as a focused geometry-pass backend, if street-level views matter.</strong> The ideal bound (street 21.9 -> 10.9 ms) assumes perfect recall and free tests. Applying the measured recall of a finer Hi-Z footprint (62-79%) and 1-2.8 ms for the pyramid and tests gives about 15-18 ms at street level (-19..-32%). Bunker Hill comes out between break-even and -11%, and Civic Center is a loss.</p>
+<p>Realizing even that needs what WebGPU has and WebGL2 lacks:</p>
+<ul>
+<li>compute passes for culling and for building the depth pyramid;</li>
+<li>storage buffers instead of the texture pool;</li>
+<li>indirect draws for compacted cluster lists.</li>
+</ul>
+<p>The v2 data model maps onto it directly. It would also move the 0.8-2.1 ms of JavaScript list building to the GPU. Suggested gate: at least 20% lower street-level scene time than the WebGL2 visibility buffer on integrated GPUs, measured on real app viewpoints, with WebGL2 v2 kept as the fallback.</p>
+<p><strong>Rust/WASM: no.</strong> JavaScript per-frame CPU work is 2-4 ms (composer submission 1.4-2.6 ms plus culling), and the mesher already runs in workers. No measured limit is CPU-side. A Rust/wgpu rewrite would carry porting cost without addressing any measured bottleneck. It only makes sense if a native build or code shared with the offline data tools becomes a goal.</p>
+<p><strong>Ray tracing: not available as hardware in WebGPU.</strong> A software voxel ray march in compute (DDA over a coarse occupancy grid) could replace or refine shadow-map lookups and AO. That is plausible because the data is already a voxel grid, and it would target item 1 above. It is unmeasured and speculative. Two other options are also less promising than they sound: software rasterization of tiny triangles is limited by WebGPU's lack of core 64-bit atomics, and mesh shaders do not exist there.</p>
+<p class="warn">Hold these conclusions until tile-based GPUs are measured. "The geometry pass is vertex-bound" and "the visibility buffer wins" are UHD 770 findings. On Apple, Mali or Adreno GPUs, the extra full-screen pass, the visibility-target bandwidth, <code>gl_FragDepth</code> writes and the depth-pyramid resolve can behave differently.</p>
+
+<h2 id="devices">Running the benchmark on a MacBook, phone or tablet</h2>
+<p>The Playwright harness cannot drive other machines, so the same benchmark also runs inside the page. Open <code>/?bench=1</code>, check the views and variants, and press Start. The page reloads once per view (progress is kept in localStorage) and ends with a summary table and a <em>Save JSON</em> button. The JSON uses the harness format and works with the summarize and aggregate tools.</p>
+<pre>cd web
+npm run build
+npx vite preview --host --port 4173
+# on the other device: http://&lt;this machine's LAN address&gt;:4173/?bench=1</pre>
+<ul>
+<li>Defaults: four views; variants <code>v1packed, v2, vis, visocc, fsconst, halfres</code>; cached and forced shadows; two rounds of 3 s. That is roughly 10-15 minutes. Keep the device on power, the tab in front and the screen awake; a wake lock is requested where supported.</li>
+<li>Timing: Safari and most mobile browsers have no GPU timer queries. There, each composer pass is timed up to a forced one-pixel readback (<code>pass&lt;i&gt;SyncMs</code>), which includes CPU submission. On the UHD 770, sync timing tracked the GPU timers within 0.6 ms (3%). It compares variants on one device, not across devices. Please also run Chrome on the Mac with sync set to <code>on</code>, to calibrate it on Metal.</li>
+<li>Safety checks: GL errors are recorded per measurement, and the summary flags variants with errors, a hidden tab, or SSIM below 0.6 against the first variant (a broken pass renders fast).</li>
+</ul>
+
+<h2 id="validation">Validation</h2>
+<ul>
+<li>v1 parity: <code>check-v1-parity.mjs</code> compares the default renderer with a worktree of the base commit across three views, LOD levels and hours. The base commit is not bit-stable between its own loads (reference vs reference: up to 0.00015 mean levels, a few hundred pixels off by 1-2, none by more than 8). v1 differs from it only by those same values. The check now requires no channel off by more than 8 and a mean within that baseline noise, and it passes.</li>
+<li>v2 churn: flights through six views with streaming and eviction, then WebGL context loss and restore. Pool accounting is consistent and there are no errors. The final image matches a fresh load at PSNR 73.9 / SSIM 1.000, with the visibility buffer and occlusion enabled.</li>
+<li>Unit and differential tests (<code>test-voxel</code>, <code>test-meshlets</code>, culling, shadow, stability, allocation and profile tests), <code>tsc</code> and the production build pass. The in-page runner was driven end to end in Chromium (dev server and production preview), in Chromium with the timer extension hidden over a plain-HTTP LAN origin, and in Playwright's WebKit, which has no timer queries, like Safari. Its numbers match the harness (Civic v2 36.9 vs 37.6 ms, vis 21.5 vs 22.1 ms; WebKit 35.9 and 21.3 ms).</li>
+</ul>
+
+<h2 id="next">Recommended next steps</h2>
+<ol>
+<li>Collect <code>?bench=1</code> runs from the MacBook (Safari and Chrome), an iPhone or iPad, and an Android device before changing any default.</li>
+<li>Promote v2 meshlets + visibility buffer + blur LOD 0.5 as the v2 default path, keeping v1 selectable. Make LOD scale depend on camera height instead of a global value.</li>
+<li>Free the quad pool's CPU mirror and grow it in smaller steps.</li>
+<li>Work on shadow-map updates and the post chain (SSAO first), in WebGL2. On the iGPU they are now as large as the geometry.</li>
+<li>Only if street-level views are a priority: prototype a WebGPU geometry pass (compute cluster culling with an 8 x 8 or finer Hi-Z footprint, compaction, indirect draws into the same visibility buffer). Ship it only past the gate above.</li>
+</ol>
+<p class="muted">Code: <code>web/src/v2/</code> (quadPool, clusterize, meshlets, farField, visibility, occlusion), <code>web/src/bench/</code> (in-page benchmark), opt-in hooks in <code>main.ts</code>, <code>stream.ts</code>, <code>tileSelection.ts</code>, <code>post.ts</code> and <code>voxelMaterial.ts</code>. Tools: <code>bench-render</code>, <code>summarize-bench-render</code>, <code>aggregate-bench-render</code>, <code>compare-shots</code>, <code>check-v1-parity</code>, <code>probe-occlusion</code>, <code>test-bench-page</code>, <code>test-meshlets</code>.</p>
+</html>

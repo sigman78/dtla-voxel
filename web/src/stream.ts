@@ -7,6 +7,7 @@ import { World, type ColumnSource } from './world';
 import { geometryBytes, makeQuadDepthMaterial, makeQuadGeometry } from './quadGeometry';
 import { MAT } from './voxelMaterial';
 import { TileMesh } from './tileMesh';
+import { CLUSTER_QUADS, type Meshlets } from './v2/meshlets';
 
 export interface TileNode {
   key: string;
@@ -52,6 +53,8 @@ export class TileStreamer implements ColumnSource {
   private inflight = 0;
   private debugMaterials: Map<number, THREE.Material> | null = null;
   private foliageMaterial: THREE.Material | null = null;
+  // The material foliage tiles currently render with (renderer v2 visibility buffer).
+  get foliageInUse() { return this.debugFoliageMaterial ?? this.foliageMaterial; }
   private debugFoliageMaterial: THREE.Material | null = null;
   private nextId = 1;
   private readonly trimCandidates: TileNode[] = [];
@@ -71,6 +74,8 @@ export class TileStreamer implements ColumnSource {
     scene: THREE.Scene,
     packed = true,
     private readonly profile = BALANCED_PROFILE.streaming,
+    // Renderer v2: cluster-ordered quads in a shared pool. Null keeps the v1 renderer.
+    readonly meshlets: Meshlets | null = null,
   ) {
     this.packed = packed;
     this.maxWorkers = Math.min(Math.max(1, (navigator.hardwareConcurrency || 4) - profile.reservedCores), profile.maxWorkers);
@@ -210,7 +215,7 @@ export class TileStreamer implements ColumnSource {
   }
   private bytesOf(m: MeshReply) {
     return m.type === 'node'
-      ? m.records.byteLength + (m.data ? m.data.runs.byteLength + m.data.off.byteLength + m.data.ground.byteLength : 0)
+      ? m.records.byteLength + (m.clusters?.byteLength ?? 0) + (m.data ? m.data.runs.byteLength + m.data.off.byteLength + m.data.ground.byteLength : 0)
       : 0;
   }
   pump() {
@@ -232,6 +237,7 @@ export class TileStreamer implements ColumnSource {
         s: n.s,
         url: file(n.foliage ? `1f/${n.tx}_${n.ty}` : n.key),
         keep: !n.foliage,
+        ...(this.meshlets ? { cluster: CLUSTER_QUADS } : {}),
       };
       const transfer: Transferable[] = [];
       if (n.foliage) {
@@ -278,7 +284,7 @@ export class TileStreamer implements ColumnSource {
           box.max.z = Math.max(box.max.z, z + (axis === 0 ? w : axis === 1 ? 0 : h));
         }
         if (m.quads) {
-          const geo = makeQuadGeometry(m.records, m.bounds, this.packed);
+          const geo = this.meshlets && m.clusters ? this.meshlets.geometry(m.records, m.clusters, m.bounds) : makeQuadGeometry(m.records, m.bounds, this.packed);
           const mesh = new TileMesh(geo, this.materialFor(n));
           mesh.position.set(n.tx * this.N * n.s, 0, n.ty * this.N * n.s);
           n.waterBounds?.translate(mesh.position);
@@ -289,14 +295,17 @@ export class TileStreamer implements ColumnSource {
           // base tiles. Coarser parent tiles already include their vegetation.
           mesh.castShadow = false;
           mesh.receiveShadow = true;
-          if (this.packed) {
+          if (this.meshlets) {
+            mesh.customDepthMaterial = this.meshlets.depth;
+            mesh.customDistanceMaterial = this.meshlets.distance;
+          } else if (this.packed) {
             mesh.customDepthMaterial = this.depth;
             mesh.customDistanceMaterial = this.distance;
           }
           prepare?.(mesh);
           this.group.add(mesh);
           n.mesh = mesh;
-          n.meshBytes = geometryBytes(geo);
+          n.meshBytes = geometryBytes(geo) + (geo.userData.poolBytes ?? 0);
           this.stats.admittedBytes += n.meshBytes;
         }
         if (m.data) {
@@ -333,6 +342,7 @@ export class TileStreamer implements ColumnSource {
       }
       if (n.mesh) {
         this.group.remove(n.mesh);
+        this.meshlets?.release(n.mesh.geometry);
         n.mesh.geometry.dispose();
         this.stats.evicted++;
       }

@@ -15,6 +15,8 @@ export class ShadowTiles {
   private readonly nearest = new THREE.Vector3();
   private readonly refined = new Set<string>();
   private readonly nextRefined = new Set<string>();
+  // Renderer v2: per-pass cluster lists, rebuilt just before a shadow map redraw.
+  beforeShadow: ((proxies: Iterable<THREE.Mesh>) => void) | null = null;
 
   constructor(
     private readonly streamer: TileStreamer,
@@ -31,6 +33,7 @@ export class ShadowTiles {
       const render = renderer.shadowMap.render.bind(renderer.shadowMap);
       renderer.shadowMap.render = (...args) => {
         this.group.visible = streamer.group.visible;
+        if (this.beforeShadow && (renderer.shadowMap.autoUpdate || renderer.shadowMap.needsUpdate)) this.beforeShadow(this.proxies.values());
         try { return render(...args); }
         finally { this.group.visible = false; }
       };
@@ -69,6 +72,7 @@ export class ShadowTiles {
     for (const [key, mesh] of this.proxies) if (!next.has(key)) {
       this.group.remove(mesh);
       this.proxies.delete(key); // Buffer ownership stays with the streamer.
+      if (mesh.geometry.userData.twin) mesh.geometry.dispose(); // v2: the proxy owns only its cluster list.
     }
     for (const key of next) {
       const source = S.nodes.get(key)?.mesh;
@@ -80,6 +84,8 @@ export class ShadowTiles {
         // reconstruct real vertices instead of casting their four dummy ones.
         proxy.customDepthMaterial = source.customDepthMaterial;
         proxy.customDistanceMaterial = source.customDistanceMaterial;
+        // v2: shadow lists differ from the camera's; share the pool range, not the list.
+        if (S.meshlets && source.geometry.userData.meshlet) proxy.geometry = S.meshlets.twin(source.geometry);
         proxy.name = `Shadow ${key}`;
         proxy.visible = proxy.castShadow = true;
         proxy.receiveShadow = false;

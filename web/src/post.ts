@@ -61,5 +61,12 @@ export function makePost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, came
     tiltPass.enabled = enabled && h > 60;
     tilt.set(focus, clamp((h - 60) / 250, 0, 1) * (1 - 0.5 * clamp((h - 1200) / 1500, 0, 1)), renderer.domElement.height);
   };
-  return { composer, n8, bloom, tone, setHeight };
+  // Blur radius (drawing-buffer pixels) the depth blur applies at a view distance; mirrors the DOF shader.
+  const blurAt = (d: number) => {
+    if (!tiltPass.enabled) return 0;
+    const u = tilt.uniforms, x = Math.abs(Math.log(Math.max(d, 1e-3) / u.get('focus')!.value));
+    const t = clamp((x - 0.12) / (0.9 - 0.12), 0, 1);
+    return u.get('strength')!.value * u.get('maxPx')!.value * t * t * (3 - 2 * t);
+  };
+  return { composer, n8, bloom, tone, setHeight, blurAt };
 }

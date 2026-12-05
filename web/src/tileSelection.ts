@@ -48,11 +48,12 @@ function selectionWorkspace(meta: Meta, minimumLevel: number, makeKey = tileKey)
 
 // The returned selection/tree is borrowed until the next call. Split sets remain
 // independent so the preceding result can supply hysteresis without copying it.
-export function createTileSelector(meta: Meta, minimumLevel = 1, makeKey = tileKey, profile = BALANCED_PROFILE.lod) {
+export function createTileSelector(meta: Meta, minimumLevel = 1, makeKey = tileKey, profile = BALANCED_PROFILE.lod,
+  detail: ((distance: number) => number) | null = null) {
   const workspace = selectionWorkspace(meta,minimumLevel,makeKey);
   return (camera: THREE.PerspectiveCamera, height: number, light: THREE.Vector3, previous: Set<string>,
     cost: (key:string,s:number)=>number, maxLeaves=profile.maxLeaves, maxBytes=profile.maxBytes, now=Infinity) =>
-    selectTiles(meta,camera,height,light,previous,cost,maxLeaves,maxBytes,minimumLevel,workspace,now,profile);
+    selectTiles(meta,camera,height,light,previous,cost,maxLeaves,maxBytes,minimumLevel,workspace,now,profile,detail);
 }
 const higher = (a: Candidate, b: Candidate) => a.priority > b.priority || (a.priority === b.priority && a.order < b.order);
 function pushCandidate(heap: Candidate[], node: Candidate) {
@@ -95,6 +96,8 @@ export function selectTiles(
   // A monotonic frame timestamp enables dwell; Infinity selects immediately.
   now = Infinity,
   profile = BALANCED_PROFILE.lod,
+  // Optional (renderer v2): divisor >= 1 on projected detail at a distance, e.g. from depth blur.
+  detail: ((distance: number) => number) | null = null,
 ): Selection {
   const {levels, roots, frustum, matrix, box, shadowBox, nearest} = workspace, N = meta.tiles.N;
   for (const n of workspace.nodes) { n.children = NO_CHILDREN; n.demanded = false; }
@@ -111,7 +114,7 @@ export function selectTiles(
     const distance = Math.max(1, box.clampPoint(camera.position, nearest).distanceTo(camera.position));
     // Keep exact data around the camera even when looking away from it.
     if (distance < profile.nearDistance) return 1e6 / n.s;
-    const projected = (n.s * focal * profile.screenSpaceScale) / distance;
+    const projected = (n.s * focal * profile.screenSpaceScale) / distance / (detail ? detail(distance) : 1);
     if (frustum.intersectsBox(box)) return projected;
     if (light.y > 0.02) {
       const dx = (-light.x / light.y) * meta.H,

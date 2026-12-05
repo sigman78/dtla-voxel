@@ -24,6 +24,7 @@ export async function installCity({
   minimumLevel = 1,
   shadowTiles,
   profile = BALANCED_PROFILE,
+  detail = null,
 }: {
   streamer: TileStreamer;
   uniforms: VoxelUniforms;
@@ -39,6 +40,8 @@ export async function installCity({
   minimumLevel?: number;
   shadowTiles: ShadowTiles;
   profile?: ViewerPerformanceProfile;
+  // Renderer v2: projected-detail divisor by view distance (blur-aware LOD).
+  detail?: ((distance: number) => number) | null;
 }) {
   const d1 = S.dims[1];
   caption.show('Terrain', 0, 1);
@@ -47,7 +50,7 @@ export async function installCity({
     return null;
   });
   document.querySelector('#loading')?.classList.add('hidden');
-  const foliageMaterial = makeVoxelMaterial(uniforms, S.packed, undefined, profile);
+  const foliageMaterial = makeVoxelMaterial(uniforms, S.meshlets ? 'pool' : S.packed, undefined, profile);
   foliageMaterial.polygonOffset = true;
   foliageMaterial.polygonOffsetFactor = -1;
   foliageMaterial.polygonOffsetUnits = -2;
@@ -72,7 +75,7 @@ export async function installCity({
     return n.meshBytes + n.queryBytes + (s === 1 ? (f?.meshBytes ?? 80000) : 0);
   };
   const desired = new Set<string>();
-  const select = level ? null : createTileSelector(meta, minimumLevel, (s,tx,ty)=>S.key(s,tx,ty), profile.lod);
+  const select = level ? null : createTileSelector(meta, minimumLevel, (s,tx,ty)=>S.key(s,tx,ty), profile.lod, detail);
   const keep = new Set<string>();
   let nextActive = new Set<string>();
   let visibilityVersion = 0;
