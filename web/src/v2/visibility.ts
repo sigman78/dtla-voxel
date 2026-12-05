@@ -177,6 +177,16 @@ function makeShadingMaterial(uniforms: VoxelUniforms, vis: Record<string, THREE.
   return mat;
 }
 
+// Colour-pass no-op for a tile that must stay camera-visible only so that it casts (see render step 2).
+const skipColour = (_r: unknown, _s: unknown, _c: unknown, geometry: THREE.BufferGeometry) => {
+  const g = geometry as THREE.InstancedBufferGeometry;
+  g.userData.visInstances = g.instanceCount; g.instanceCount = 0;
+};
+const restoreColour = (_r: unknown, _s: unknown, _c: unknown, geometry: THREE.BufferGeometry) => {
+  const g = geometry as THREE.InstancedBufferGeometry;
+  g.instanceCount = g.userData.visInstances;
+};
+
 export class VisibilityBuffer {
   enabled = true;
   // Research: 'nophase2' skips the newly-visible pass, 'notest' also freezes the cluster bits (static camera only).
@@ -216,6 +226,29 @@ export class VisibilityBuffer {
     scene.add(this.quad);
     // Tiles move to layer 1 during the forward pass: hidden from the camera, still shadow casters.
     light.shadow.camera.layers.enable(1);
+  }
+
+  // Start compiling the visibility and shading programs off the main thread (KHR_parallel_shader_compile)
+  // while tiles stream; on a cold shader cache they otherwise stall the first frames for ~1 s each.
+  // Program variants must match the real passes: the geometry pass renders the tile group alone (no
+  // lights, no fog), and every pass renders into a target (no tone mapping, linear output).
+  precompile(renderer: THREE.WebGLRenderer) {
+    const previous = renderer.getRenderTarget(), target = new THREE.WebGLRenderTarget(1, 1);
+    const ids = new THREE.Group(), plane = this.quad.geometry;
+    for (const pair of this.vis) for (const material of pair) ids.add(new THREE.Mesh(plane, material));
+    const shading = new THREE.Group();
+    this.quad.visible = true;
+    shading.add(this.quad);
+    renderer.setRenderTarget(target);
+    let done: Promise<unknown>;
+    try {
+      done = Promise.all([renderer.compileAsync(ids, this.camera, this.tiles as never), renderer.compileAsync(shading, this.camera, this.scene)]);
+    } finally {
+      renderer.setRenderTarget(previous);
+      this.scene.add(this.quad);
+      this.quad.visible = false;
+    }
+    return done.catch(() => {}).finally(() => target.dispose());
   }
 
   install(pass: { render: (...args: never[]) => void }) {
@@ -284,12 +317,19 @@ export class VisibilityBuffer {
       for (let i = 0; i < this.meshes.length; i++) this.meshes[i].material = this.materials[i];
       renderer.setClearColor(this.clear, clearAlpha);
       shadow.autoUpdate = autoUpdate; shadow.needsUpdate = needsUpdate;
-      // 2. Forward pass for everything else (sky, beacons); refreshes the shadow map, tiles still cast.
-      for (const m of this.meshes) m.layers.set(1);
+      // 2. Forward pass for everything else (sky, beacons); refreshes the shadow map when it is due.
+      // Tiles leave the camera's layers so the forward pass skips them, but three.js only lets objects
+      // the camera can see cast shadows: on a shadow refresh, tiles that cast directly (near foliage)
+      // stay on their layers and draw zero instances in colour (onBeforeShadow is a separate hook).
+      const refresh = shadow.enabled && (autoUpdate || needsUpdate);
+      for (const m of this.meshes) {
+        if (refresh && m.castShadow) { m.onBeforeRender = skipColour; m.onAfterRender = restoreColour; }
+        else m.layers.set(1);
+      }
       renderer.setRenderTarget(inputBuffer);
       renderer.render(this.scene, this.camera);
       needsUpdate = shadow.needsUpdate;
-      for (let i = 0; i < this.meshes.length; i++) this.meshes[i].layers.mask = this.masks[i];
+      for (let i = 0; i < this.meshes.length; i++) { const m = this.meshes[i]; m.layers.mask = this.masks[i]; delete (m as Partial<THREE.Mesh>).onBeforeRender; delete (m as Partial<THREE.Mesh>).onAfterRender; }
       // 3. Deferred shading: one full-screen pass, depth-tested against the forward layer.
       shadow.autoUpdate = shadow.needsUpdate = false;
       for (const o of this.scene.children) if (!(o as THREE.Light).isLight && o !== this.quad) this.hide(o);
@@ -299,7 +339,10 @@ export class VisibilityBuffer {
       renderer.autoClear = false;
       renderer.render(this.scene, this.camera);
     } finally {
-      for (let i = 0; i < this.meshes.length; i++) { this.meshes[i].material = this.materials[i]; this.meshes[i].layers.mask = this.masks[i]; }
+      for (let i = 0; i < this.meshes.length; i++) {
+        const m = this.meshes[i]; m.material = this.materials[i]; m.layers.mask = this.masks[i];
+        delete (m as Partial<THREE.Mesh>).onBeforeRender; delete (m as Partial<THREE.Mesh>).onAfterRender;
+      }
       this.quad.visible = false;
       this.unhide();
       renderer.autoClear = autoClear;

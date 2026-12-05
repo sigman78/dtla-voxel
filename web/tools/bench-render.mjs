@@ -59,7 +59,7 @@ window.__bench = { THREE, get streamer() { return streamer; }, get shadowTiles()
     });
     const q = view === 'street' ? `cam=${STREET.pos.join(',')},${STREET.target.join(',')}` : `view=${view}`;
     const started = Date.now();
-    await page.goto(`${process.env.URL || 'http://127.0.0.1:5177/'}?${q}&hour=${process.env.HOUR || 13}&date=11-02&continuous=1${query ? '&' + query : ''}`);
+    await page.goto(`${process.env.URL || 'http://127.0.0.1:5177/'}?${q}&hour=${process.env.HOUR || 13}&date=11-02&continuous=1&bench=harness${query ? '&' + query : ''}`);
     await page.waitForFunction(() => window.__ready, null, { timeout: 120000 });
     if (view === 'street') {
       // Put the eye a few metres above the actual ground once queries exist.
@@ -116,7 +116,7 @@ window.__bench = { THREE, get streamer() { return streamer; }, get shadowTiles()
     if (oracles) {
       run.oracles = { culling: await page.evaluate(() => window.__rb.cullingOracle()) };
       for (const cell of [32, 128]) run.oracles[`occlusion${cell}`] = await page.evaluate(c => window.__rb.occlusionOracle(c), cell);
-      if (query.includes('renderer=v2')) run.oracles.clusterOcclusion = await page.evaluate(() => window.__rb.clusterOcclusion());
+      if (!query.includes('renderer=v1')) run.oracles.clusterOcclusion = await page.evaluate(() => window.__rb.clusterOcclusion());
       console.log(view, 'oracles', JSON.stringify(run.oracles));
       save();
     }

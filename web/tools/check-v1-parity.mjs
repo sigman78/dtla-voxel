@@ -1,5 +1,5 @@
 // v1 parity: the default renderer of this tree must render exactly what a reference server renders
-// (for example a worktree at the base revision). ?renderer=v2 is reported for information only:
+// (for example a worktree at the base revision); v1 is requested with ?renderer=v1. ?renderer=v2 is reported for information only:
 // v2 may deviate from v1 where that buys performance.
 // Fixed LOD keeps tile sets identical across sessions; the water clock is frozen.
 //   REF=http://127.0.0.1:5178/ URL=http://127.0.0.1:5177/ node tools/check-v1-parity.mjs [out.json]
@@ -50,7 +50,7 @@ const diff = (a, b) => {
 };
 try {
   for (const c of cases) {
-    const ref = await capture(REF, c), v1 = await capture(URL, c), v1again = await capture(URL, c), refAgain = await capture(REF, c), v2 = await capture(URL, c, '&renderer=v2');
+    const ref = await capture(REF, c), v1 = await capture(URL, c, '&renderer=v1'), v1again = await capture(URL, c, '&renderer=v1'), refAgain = await capture(REF, c), v2 = await capture(URL, c, '&renderer=v2');
     // refRepeat measures the baseline's own load-to-load noise: a v1 difference no larger than it is not a regression.
     const r = { ...c, refVsV1: diff(ref.px, v1.px), v1Repeat: diff(v1.px, v1again.px), refRepeat: diff(ref.px, refAgain.px), refVsV2: diff(ref.px, v2.px), errors: [...ref.errors, ...v1.errors, ...v2.errors] };
     report.results.push(r);

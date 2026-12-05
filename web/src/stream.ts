@@ -56,6 +56,7 @@ export class TileStreamer implements ColumnSource {
   // The material foliage tiles currently render with (renderer v2 visibility buffer).
   get foliageInUse() { return this.debugFoliageMaterial ?? this.foliageMaterial; }
   private debugFoliageMaterial: THREE.Material | null = null;
+  private poolFullWarned = false;
   private nextId = 1;
   private readonly trimCandidates: TileNode[] = [];
   private readonly tileKeys: Record<number, string[]> = {};
@@ -283,8 +284,13 @@ export class TileStreamer implements ColumnSource {
           box.max.y = Math.max(box.max.y, y + (axis === 0 ? h : axis === 1 ? w : 0));
           box.max.z = Math.max(box.max.z, z + (axis === 0 ? w : axis === 1 ? 0 : h));
         }
-        if (m.quads) {
-          const geo = this.meshlets && m.clusters ? this.meshlets.geometry(m.records, m.clusters, m.bounds) : makeQuadGeometry(m.records, m.bounds, this.packed);
+        const geo = !m.quads ? null
+          : this.meshlets && m.clusters ? this.meshlets.geometry(m.records, m.clusters, m.bounds) : makeQuadGeometry(m.records, m.bounds, this.packed);
+        if (m.quads && !geo && !this.poolFullWarned) {
+          this.poolFullWarned = true;
+          console.warn('renderer v2: quad pool is at the GPU texture limit; tiles are skipped until memory is released');
+        }
+        if (geo) {
           const mesh = new TileMesh(geo, this.materialFor(n));
           mesh.position.set(n.tx * this.N * n.s, 0, n.ty * this.N * n.s);
           n.waterBounds?.translate(mesh.position);

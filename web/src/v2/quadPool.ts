@@ -18,8 +18,11 @@ export class QuadPool {
   // partial row ranges must not be queued: Three would upload only those ranges.
   private full = true;
 
-  constructor(initialRows = 128) {
-    this.rows = initialRows;
+  // maxRows: the GPU's maximum texture height. Growth stops there and allocate() then reports failure.
+  private readonly maxRows: number;
+  constructor(initialRows = 128, maxRows = Infinity) {
+    this.maxRows = maxRows;
+    this.rows = Math.min(initialRows, maxRows);
     this.data = new Uint32Array(POOL_WIDTH * this.rows * 4);
     this.texture = new THREE.DataTexture(this.data, POOL_WIDTH, this.rows, THREE.RGBAIntegerFormat, THREE.UnsignedIntType);
     this.texture.internalFormat = 'RGBA32UI';
@@ -34,6 +37,7 @@ export class QuadPool {
   get capacity() { return POOL_WIDTH * this.rows; }
   get bytes() { return this.data.byteLength; }
 
+  // Start quad of a free range, or -1 when the pool is full and at its maximum size.
   allocate(count: number): number {
     for (;;) {
       for (let i = 0; i < this.free.length; i++) {
@@ -45,7 +49,7 @@ export class QuadPool {
         this.used += count;
         return start;
       }
-      this.grow();
+      if (!this.grow()) return -1;
     }
   }
 
@@ -85,8 +89,11 @@ export class QuadPool {
     this.texture.needsUpdate = true;
   }
 
+  // Grow by 1.5x (in 64-row steps), not 2x: the pool is a resident texture plus its CPU mirror,
+  // and doubling left up to half of both unused.
   private grow() {
-    const rows = this.rows * 2, data = new Uint32Array(POOL_WIDTH * rows * 4);
+    if (this.rows >= this.maxRows) return false;
+    const rows = Math.min(this.maxRows, Math.ceil(this.rows * 1.5 / 64) * 64), data = new Uint32Array(POOL_WIDTH * rows * 4);
     data.set(this.data);
     const old = POOL_WIDTH * this.rows, added = POOL_WIDTH * (rows - this.rows), last = this.free.at(-1);
     if (last && last[0] + last[1] === old) last[1] += added; else this.free.push([old, added]);
@@ -97,6 +104,7 @@ export class QuadPool {
     this.full = true;
     this.texture.image = { data, width: POOL_WIDTH, height: rows };
     this.texture.needsUpdate = true;
+    return true;
   }
 }
 
