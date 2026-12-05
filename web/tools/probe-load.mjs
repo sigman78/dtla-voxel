@@ -29,15 +29,16 @@ for (let run = 0; run < RUNS; run++) for (const q of run % 2 ? [...queries].reve
   // Instrument pool growth as soon as the viewer exists.
   await page.waitForFunction(() => window.__three, null, { timeout: 120000 });
   await page.evaluate(() => {
-    const pool = window.__three.meshlets?.pool;
+    const pool = window.__three?.meshlets?.pool;
     window.__grow = [];
     if (pool) { const g = pool.grow.bind(pool); pool.grow = () => { const s = performance.now(); g(); window.__grow.push([Math.round(s), Math.round(performance.now() - s), pool.capacity]); }; }
   });
   await page.waitForFunction(() => window.__city?.complete, null, { timeout: 600000, polling: 100 });
   const loadMs = Date.now() - t0;
   const atLoad = await page.evaluate(() => {
-    const s = window.__bench.streamer, m = s.memory;
-    return { now: Math.round(performance.now()), tiles: s.group.children.length, memMB: +(m.total / 1048576).toFixed(1), stats: { ...s.stats } };
+    // Older builds (comparisons) expose no streamer.
+    const s = window.__bench?.streamer, m = s?.memory;
+    return { now: Math.round(performance.now()), tiles: s?.group.children.length, memMB: m && +(m.total / 1048576).toFixed(1), stats: s && { ...s.stats } };
   });
   // Fly 1 km and time until the new selection is complete again.
   const fly = await page.evaluate(async (dest) => {
@@ -58,8 +59,8 @@ for (let run = 0; run < RUNS; run++) for (const q of run % 2 ? [...queries].reve
     return { completeAfterFlightMs: Math.round(performance.now() - flightEnd), totalMs: Math.round(performance.now() - start) };
   }, process.env.FLYTO || null);
   const tail = await page.evaluate(() => {
-    const s = window.__bench.streamer, m = s.memory, long = window.__long;
-    return { long, tiles: s.group.children.length, memMB: +(m.total / 1048576).toFixed(1), grow: window.__grow,
+    const s = window.__bench?.streamer, m = s?.memory, long = window.__long;
+    return { long, tiles: s?.group.children.length, memMB: m && +(m.total / 1048576).toFixed(1), grow: window.__grow,
       longTasks: long.length, longMs: long.reduce((a, e) => a + e[1], 0), worstLong: Math.max(0, ...long.map(e => e[1])) };
   });
   const r = { q, run, loadMs, atLoad, fly, ...tail, errors: errors.length };
