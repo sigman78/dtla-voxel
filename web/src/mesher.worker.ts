@@ -4,6 +4,7 @@
 
 import { decodeTile as decode, compactColumns, type Columns, type RawColumns, type QueryColumns } from './tileData';
 import { fetchAsset } from './assetCache';
+import { clusterize } from './v2/clusterize';
 export type { Columns, RawColumns } from './tileData';
 
 export interface MeshRequest {
@@ -14,6 +15,8 @@ export interface MeshRequest {
   N: number;
   s: number;
   keep: boolean;
+  // Renderer v2 only: reorder quads into clusters of this many quads.
+  cluster?: number;
 }
 
 export type MeshReply =
@@ -26,6 +29,7 @@ export type MeshReply =
       bounds: number[];
       quads: number;
       voxels: number;
+      clusters?: Uint16Array;
     }
   | { type: 'error'; id: number; key: string; error: string };
 
@@ -52,8 +56,10 @@ self.onmessage = async (e: MessageEvent<MeshRequest | { cancel: number }>) => {
       typeof m.under === 'string'
         ? compactColumns(decode(await fetchGzip(m.under, controller.signal), m.N))
         : (m.under ?? null);
-    const out = meshTile(m.N, m.s, 0, 0, c, c.detail, under);
+    const meshed = meshTile(m.N, m.s, 0, 0, c, c.detail, under);
+    const out: typeof meshed & { clusters?: Uint16Array } = m.cluster ? { ...meshed, ...clusterize(meshed.records, m.cluster) } : meshed;
     const transfer: Transferable[] = [out.records.buffer];
+    if (out.clusters) transfer.push(out.clusters.buffer);
     if (keep) transfer.push(keep.off.buffer, keep.ground.buffer, keep.runs.buffer);
     post({ type: 'node', id: m.id, key: m.key, data: keep, ...out }, transfer);
   } catch (err) {
