@@ -66,7 +66,9 @@ export interface MeshletConfig {
 }
 
 export class Meshlets {
-  readonly pool = new QuadPool();
+  readonly pool: QuadPool;
+  // Per-tile copies of the cluster-ordered records: only the in-page benchmark's A/B variants need them.
+  private readonly keepRecords: boolean;
   // Global cluster slots (occlusion bits); slot = slotStart + cluster index.
   private readonly slots = new RangeAllocator(SLOT_CAPACITY);
   readonly depth: THREE.Material;
@@ -80,20 +82,24 @@ export class Meshlets {
   private readonly box = new THREE.Box3();
   private readonly lightDir = new THREE.Vector3();
 
-  constructor() {
+  constructor({ maxRows = Infinity, keepRecords = false }: { maxRows?: number; keepRecords?: boolean } = {}) {
+    this.pool = new QuadPool(512, maxRows);
+    this.keepRecords = keepRecords;
     this.depth = makeDepthMaterial(this.pool, false);
     this.distance = makeDepthMaterial(this.pool, true);
   }
 
-  // records: v2 cluster order. The pool copy is what renders; records stay for diagnostics/A-B.
+  // records: v2 cluster order. The pool copy is what renders. Null when the pool is full (it cannot grow
+  // past the GPU's texture size): the caller drops the tile rather than failing every frame.
   geometry(records: Uint16Array, clusters: Uint16Array, bounds: number[]) {
     const quads = records.length >> 3, start = this.pool.allocate(quads);
+    if (start < 0) return null;
     this.pool.write(start, records);
     const n = clusters.length / CLUSTER_FIELDS, starts = new Uint32Array(n);
     for (let c = 0, s = start; c < n; c++) { starts[c] = s; s += clusters[c * CLUSTER_FIELDS + 7]; }
     const geo = this.instances(n);
     const slotStart = this.slots.allocate(n);
-    geo.userData = { meshlet: true, records, clusters, starts, poolStart: start, quads, poolBytes: quads * 16, complete: true, slotStart };
+    geo.userData = { meshlet: true, records: this.keepRecords ? records : null, clusters, starts, poolStart: start, quads, poolBytes: quads * 16, complete: true, slotStart };
     this.fill(geo, null);
     geo.boundingBox = new THREE.Box3(new THREE.Vector3(...bounds.slice(0, 3)), new THREE.Vector3(...bounds.slice(3, 6)));
     geo.boundingSphere = geo.boundingBox.getBoundingSphere(new THREE.Sphere());

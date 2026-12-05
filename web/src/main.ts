@@ -19,6 +19,7 @@ import type { Facts, Label, Meta, View } from './types';
 import { $, coarsePointer, dataUrl, ease, el, fetchJson, setDataAssets } from './util';
 import { LOD_DEBUG_COLORS, makeUniforms, makeVoxelMaterial } from './voxelMaterial';
 import { Meshlets } from './v2/meshlets';
+import { POOL_WIDTH } from './v2/quadPool';
 import { FarField } from './v2/farField';
 import { VisibilityBuffer } from './v2/visibility';
 import { ClusterOcclusion } from './v2/occlusion';
@@ -33,11 +34,22 @@ const TODAY = dayOfYear(losAngelesDate());
 const DAYS = { midsummer: 172, midwinter: 355, today: TODAY };
 
 const qs = new URLSearchParams(location.search);
-// ?renderer=v2 selects the meshlet renderer (research); anything else keeps the v1 renderer.
-const meshlets = qs.get('renderer') === 'v2' ? new Meshlets() : null;
 const blurLod = Math.max(0, +(qs.get('blurlod') ?? 0) || 0);
 const performanceProfile = resolvePerformanceProfile(qs, coarsePointer() && Math.min(screen.width, screen.height) < 600);
 const renderer = makeRenderer();
+// Renderer v2 (meshlets + visibility-buffer shading) is the default; ?renderer=v1 keeps the previous renderer.
+// The mobile profile stays on v1 until v2 is measured on phone GPUs (?renderer=v2 opts in), and so does
+// any GPU whose texture size cannot hold the quad pool at 1.5x the resident geometry budget.
+const meshlets = chooseRenderer() === 'v2'
+  ? new Meshlets({ maxRows: renderer.capabilities.maxTextureSize, keepRecords: qs.has('bench') }) : null;
+function chooseRenderer() {
+  const requested = qs.get('renderer');
+  if (requested === 'v1') return 'v1';
+  if (!requested && performanceProfile.name === 'mobile') return 'v1';
+  const poolQuads = renderer.capabilities.maxTextureSize * POOL_WIDTH, needed = 1.5 * performanceProfile.streaming.residentBytes / 16;
+  if (poolQuads < needed) { console.warn(`renderer v2 needs ${Math.ceil(needed / POOL_WIDTH)} texture rows; using v1`); return 'v1'; }
+  return 'v2';
+}
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(28, innerWidth / innerHeight, 0.5, 9000);
 const controls = makeControls();
@@ -276,11 +288,22 @@ async function boot() {
     farField = new FarField(scene, camera, streamer.group, () => camera.position.distanceTo(controls.target));
     farField.enabled = qs.get('farfield') === '1';
     farField.install(post.composer.passes[0] as never);
-    // ?vis=1: visibility-buffer (deferred) shading; ?occlusion=1 adds two-phase GPU cluster occlusion.
+    // Visibility-buffer (deferred) shading is on unless ?vis=0. ?occlusion=1 adds two-phase GPU cluster
+    // occlusion (research: a net loss in WebGL2; its depth pyramid needs float render targets).
+    const occlusion = qs.get('occlusion') === '1' && !!renderer.getContext().getExtension('EXT_color_buffer_float');
     visibility = new VisibilityBuffer(scene, camera, streamer.group, sun, uniforms, () => streamer!.foliageInUse, performanceProfile,
-      qs.get('occlusion') === '1' ? new ClusterOcclusion() : null);
-    visibility.enabled = qs.get('vis') === '1';
+      occlusion ? new ClusterOcclusion() : null);
     visibility.install(post.composer.passes[0] as never);
+    // Shade forward until the visibility programs have compiled in the background, so a cold shader
+    // cache does not block the first frames (a 1-2 s stall on first visits otherwise).
+    if (qs.get('vis') !== '0') void visibility.precompile(renderer).then(() => { visibility!.enabled = true; renderDirty = true; });
+    // Camera cluster lists are rebuilt inside the scene pass (outermost wrapper), so every composer render
+    // draws lists for the current camera, not only frames of the animation loop.
+    const scenePass = post.composer.passes[0] as unknown as { render: (...args: unknown[]) => void }, renderScene = scenePass.render.bind(scenePass);
+    scenePass.render = (...args: unknown[]) => {
+      meshlets.cullCamera(streamer!.group.children as THREE.Mesh[], camera, renderer.domElement.height);
+      renderScene(...args);
+    };
   }
   applyDebugLod();
   world = nav.world = streamer.world;
@@ -364,7 +387,6 @@ renderer.setAnimationLoop((now) => {
     daylight.sky.eyeElevation = camera.position.y + elevationBase;
     daylight.fitShadow(controls.target, camera, viewDist, map);
     if (city) obstructionLights?.update((now - t0) / 1000, daylight.night, renderer.getPixelRatio(), city.gate, city.levelAt);
-    if (meshlets && streamer) meshlets.cullCamera(streamer.group.children as THREE.Mesh[], camera, renderer.domElement.height);
     post.composer.render();
     drawnWorld.copy(camera.matrixWorld); drawnProjection.copy(camera.projectionMatrix); drawnTarget.copy(controls.target);
     drawnVisibility = visibility; renderDirty = false;

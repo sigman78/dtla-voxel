@@ -47,7 +47,8 @@ const settle = async () => {
 };
 try {
   if (process.env.NAVIGATION_ONLY !== '1') {
-  await page.goto(base + '?view=civic&date=11-02&hour=13&lod=1');
+  // Packed vs expanded quad geometry is a v1 layout check.
+  await page.goto(base + '?view=civic&date=11-02&hour=13&lod=1&renderer=v1');
   await settle();
   report.comparisons = await page.evaluate(async () => {
     const { makeQuadGeometry } = await import('/src/quadGeometry.ts');

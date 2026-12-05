@@ -6,6 +6,8 @@ export const PAGE = () => {
   const B = window.__bench, { renderer, post, daylight, camera, controls, scene } = window.__three;
   const S = B.streamer, gl = renderer.getContext(), timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
   const p = window.__rb = { data: {}, active: false, pending: [], epoch: 0, forceShadows: false, variant: 'base', sync: false };
+  // Variants toggle the visibility buffer from this baseline (off), whatever the page's default is.
+  if (window.__three.visibility) window.__three.visibility.enabled = false;
   // Without EXT_disjoint_timer_query (Safari, many mobile browsers) p.sync times each composer pass
   // CPU-side up to a forced 1-pixel readback: submit + GPU execution, comparable across variants on one device.
   const syncTarget = new B.THREE.WebGLRenderTarget(1, 1), syncPixel = new Uint8Array(4);

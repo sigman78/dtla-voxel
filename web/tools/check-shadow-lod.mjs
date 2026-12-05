@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { chromium } from 'playwright-core';
-const browser=await chromium.launch({channel:'chrome',headless:true,args:['--enable-gpu','--ignore-gpu-blocklist']});
+const browser=await chromium.launch({...(process.env.CHROME?{executablePath:process.env.CHROME}:{channel:'chrome'}),headless:true,args:['--enable-gpu','--ignore-gpu-blocklist']});
 const report={errors:[],samples:[]};
 try {
   const page=await browser.newPage({viewport:{width:1200,height:800}});
@@ -19,7 +19,8 @@ try {
     for(const key of S.shadowKeys){const n=S.nodes.get(key);if(!n||n.state!=='ready')throw new Error('Missing caster '+key);
       for(let y=n.ty*n.s;y<Math.min(ny,(n.ty+1)*n.s);y++)for(let x=n.tx*n.s;x<Math.min(nx,(n.tx+1)*n.s);x++)coverage[y*nx+x]++;
     }
-    for(const proxy of shadows.group.children){const n=S.nodes.get(proxy.name.slice(7));shared&&=proxy.geometry===n.mesh.geometry;packedDepth&&=proxy.customDepthMaterial===n.mesh.customDepthMaterial;}
+    for(const proxy of shadows.group.children){const n=S.nodes.get(proxy.name.slice(7));// v1 proxies share the tile geometry; v2 proxies own a cluster list over the same pool range.
+      const g=proxy.geometry,t=n.mesh.geometry;shared&&=g===t||(!!g.userData.twin&&g.userData.poolStart===t.userData.poolStart&&g.userData.quads===t.userData.quads);packedDepth&&=proxy.customDepthMaterial===n.mesh.customDepthMaterial;}
     return {keys:[...S.shadowKeys],holes:[...coverage].filter(v=>v===0).length,overlaps:[...coverage].filter(v=>v>1).length,
       shared,packedDepth,hidden:!shadows.group.visible,visibleBaseCasts:[...S.nodes.values()].filter(n=>!n.foliage&&n.mesh?.castShadow).length,
       visible:window.__city.selection.active.length,memory:S.memory.total};

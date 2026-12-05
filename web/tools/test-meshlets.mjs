@@ -80,4 +80,11 @@ assert.equal(pool.used, owned.reduce((a, [, c]) => a + c, 0));
 for (const [s, c] of owned.splice(0)) pool.release(s, c);
 assert.equal(pool.used, 0);
 assert.equal(pool.allocate(pool.capacity), 0, 'released ranges coalesce into one');
-console.log(`Passed: lossless cluster permutation, bounds, direction culling (${culledChecks} culled cases), pool allocation/coalescing/growth`);
+// A pool capped at the GPU texture height reports failure instead of growing forever, then recovers.
+const capped = new QuadPool(1, 4);
+const first = capped.allocate(3 * POOL_WIDTH);
+assert.equal(capped.capacity, 4 * POOL_WIDTH, 'growth clamps to maxRows');
+assert.equal(capped.allocate(2 * POOL_WIDTH), -1, 'full pool at maxRows returns -1');
+capped.release(first, 3 * POOL_WIDTH);
+assert.equal(capped.allocate(2 * POOL_WIDTH), 0, 'allocates again after release');
+console.log(`Passed: lossless cluster permutation, bounds, direction culling (${culledChecks} culled cases), pool allocation/coalescing/growth/cap`);
