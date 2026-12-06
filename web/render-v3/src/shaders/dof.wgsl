@@ -85,13 +85,16 @@ fn gather(@builtin(position) fc: vec4f) -> @location(0) vec4f {
     let n = clamp(i32(ceil(r0 * r0 * 2.0)), 6, OWN_TAPS);
     for (var i = 0; i < n; i++) {
       let r = sqrt((f32(i) + 0.5) / f32(n)) * r0;
-      let a = f32(i) * GOLDEN;
-      let q = textureLoad(src, clamp(p + vec2i(round(vec2f(cos(a), sin(a)) * r)), vec2i(0), last), 0);
+      let o = vec2f(cos(f32(i) * GOLDEN), sin(f32(i) * GOLDEN)) * r;
+      // The CoC from the nearest texel (filtering it would blend near and far into "in focus"); the
+      // colour filtered, so a small disc does not come out blocky next to the full-resolution path.
+      let q = textureLoad(src, clamp(p + vec2i(round(o)), vec2i(0), last), 0);
+      let qc = textureSampleLevel(src, samp, (fc.xy + o) / vec2f(last + 1), 0.0).rgb;
       var size = abs(q.a);
       if (q.a > c.a) { size = min(size, r0 * 2.0); }
       let m = smoothstep(r - 0.5, r + 0.5, size);
       // A tap that does not reach adds the running mean, so it leaves the result unchanged.
-      col += mix(col / tot, q.rgb, m);
+      col += mix(col / tot, qc, m);
       tot += 1.0;
     }
     col /= tot;
@@ -106,7 +109,8 @@ fn gather(@builtin(position) fc: vec4f) -> @location(0) vec4f {
     nearest = min(nearest, textureLoad(support, clamp(tile + vec2i(k % 3, k / 3) - 1, vec2i(0), tlast), 0).r);
   }
   if (nearest >= front) { return vec4f(col, 0.0); }
-  let span = min(reach, -nearest);
+  // The 3 x 3 tiles cover at least one tile in every direction; a farther layer was not looked for.
+  let span = min(min(reach, -nearest), f32(TILE));
   var nc = vec3f(0.0);
   var cover = 0.0;
   for (var i = 0; i < NEAR_TAPS; i++) {

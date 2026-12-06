@@ -38,7 +38,7 @@ struct Frame {
   shadow: vec4f,            // x ray-traced shadows on, y ray-traced AO on, z AO radius, w scene top (m)
   raster: vec4f,            // x compute rasterization on, y max cluster screen extent (px) for it
   bloom: vec4f,             // x intensity (0 off), y luminance threshold, z threshold smoothing, w mip blur radius
-  dof: vec4f,               // x focus distance (m), y strength (0 off), z max blur radius (px), w camera near
+  dof: vec4f,               // x focus distance (m), y strength (0 off), z max blur radius (px), w 1: thin lens (dof.wgsl), 0: v2's depth blur
   temporal: vec4f,          // x frame index (renderer), y accumulation on, z sun history cap, w AO history cap (samples)
   aa: vec4f,                // x SMAA on
 };
