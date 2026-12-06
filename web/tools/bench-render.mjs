@@ -28,7 +28,8 @@ const views = (process.env.VIEWS || 'default,civic,bunkerhill,street').split(','
 const variants = (process.env.VARIANTS || 'base,expanded,prepass,far600,far1200').split(',');
 const shadowModes = (process.env.SHADOWS || 'cached,forced').split(',');
 const oracles = process.env.ORACLES !== '0';
-const query = process.env.QUERY || '';
+// The WebGL timer harness measures v1 / v2; without a renderer in QUERY it runs v2 (v3 is the app default; tools/bench-v3.mjs times it).
+const query = /(^|&)renderer=/.test(process.env.QUERY || '') ? process.env.QUERY : ['renderer=v2', process.env.QUERY].filter(Boolean).join('&');
 const report = { date: new Date().toISOString(), browser: browser.version(), gpuFlag: gpu, args, viewport, sampleMs, rounds, repeat: +(process.env.REPEAT || 1), lodScale: +(process.env.LODSCALE || 1),
   revision: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
   worktreeDirty: !!execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim(), query, runs: [] };

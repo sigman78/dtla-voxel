@@ -38,10 +38,11 @@ const qs = new URLSearchParams(location.search);
 const blurLod = Math.max(0, +(qs.get('blurlod') ?? 0) || 0);
 const performanceProfile = resolvePerformanceProfile(qs, coarsePointer() && Math.min(screen.width, screen.height) < 600);
 const renderer = makeRenderer();
-// Renderer v2 (meshlets + visibility-buffer shading) is the default; ?renderer=v1 keeps the previous renderer.
-// The mobile profile stays on v1 until v2 is measured on phone GPUs (?renderer=v2 opts in), and so does
-// any GPU whose texture size cannot hold the quad pool at 1.5x the resident geometry budget.
-// Renderer v3 (?renderer=v3, WebGPU; opt-in) reuses v2's meshlet data and falls back to v2 when WebGPU is unavailable.
+// Renderer v3 (WebGPU via Rust/wasm; reuses v2's meshlet data) is the desktop default and falls back to v2
+// (meshlets + visibility-buffer shading, WebGL2) when WebGPU or the wasm module is unavailable;
+// ?renderer=v2 and ?renderer=v1 select the earlier renderers. The mobile profile stays on v1 until v2 / v3
+// are measured on phone GPUs (?renderer=v2 or v3 opts in), and so does any GPU whose texture size cannot
+// hold the quad pool at 1.5x the resident geometry budget.
 const rendererChoice = chooseRenderer();
 const meshlets = rendererChoice !== 'v1'
   ? new Meshlets({ maxRows: renderer.capabilities.maxTextureSize, keepRecords: qs.has('bench') }) : null;
@@ -52,7 +53,7 @@ function chooseRenderer() {
   if (!requested && performanceProfile.name === 'mobile') return 'v1';
   const poolQuads = renderer.capabilities.maxTextureSize * POOL_WIDTH, needed = 1.5 * performanceProfile.streaming.residentBytes / 16;
   if (poolQuads < needed) { console.warn(`renderer v2 needs ${Math.ceil(needed / POOL_WIDTH)} texture rows; using v1`); return 'v1'; }
-  return 'v2';
+  return requested === 'v2' ? 'v2' : 'v3';
 }
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(28, innerWidth / innerHeight, 0.5, 9000);
