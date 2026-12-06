@@ -3,62 +3,76 @@
  "report": {
   "civic": {
    "default": {
-    "still": 45.9,
-    "jump1": 30.7,
+    "still": 44.1,
+    "jump1": 30.8,
     "jump8": 33.7,
-    "jump32": 37.8,
+    "jump32": 37.7,
     "moving": 33.2
    },
    "every-frame-sun": {
-    "still": 44.6,
-    "jump1": 31,
+    "still": 43.2,
+    "jump1": 30.9,
     "jump8": 33.7,
     "jump32": 37.5,
     "moving": 33.4
    },
    "no-motion-cap": {
-    "still": 45.6,
+    "still": 44.1,
     "jump1": 30.5,
     "jump8": 32.6,
     "jump32": 36.1,
     "moving": 32.2
    },
    "no-accumulation": {
-    "still": 31.1,
+    "still": 31.2,
     "jump1": 29.5,
     "jump8": 29.5,
     "jump32": 29.5,
     "moving": 31.6
+   },
+   "default-again": {
+    "still": 44.3,
+    "jump1": 30.7,
+    "jump8": 33.7,
+    "jump32": 37.9,
+    "moving": 33.2
    }
   },
   "street": {
    "default": {
-    "still": 49.8,
-    "jump1": 30.9,
+    "still": 46.5,
+    "jump1": 30.8,
     "jump8": 35.4,
-    "jump32": 40.7,
-    "moving": 34.1
+    "jump32": 40.6,
+    "moving": 34.2
    },
    "every-frame-sun": {
-    "still": 41.7,
-    "jump1": 31.6,
+    "still": 41.2,
+    "jump1": 31.7,
     "jump8": 36.2,
-    "jump32": 41.3,
+    "jump32": 41.2,
     "moving": 34.7
    },
    "no-motion-cap": {
-    "still": 49.8,
-    "jump1": 30.3,
+    "still": 46.2,
+    "jump1": 30.4,
     "jump8": 32.8,
     "jump32": 37.2,
     "moving": 33.7
    },
    "no-accumulation": {
-    "still": 29.7,
+    "still": 29.8,
     "jump1": 32.9,
     "jump8": 32.9,
     "jump32": 32.9,
     "moving": 34
+   },
+   "default-again": {
+    "still": 46.6,
+    "jump1": 30.8,
+    "jump8": 35.4,
+    "jump32": 40.6,
+    "moving": 34.2
    }
   }
  }
