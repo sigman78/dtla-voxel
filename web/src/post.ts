@@ -68,5 +68,10 @@ export function makePost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, came
     const t = clamp((x - 0.12) / (0.9 - 0.12), 0, 1);
     return u.get('strength')!.value * u.get('maxPx')!.value * t * t * (3 - 2 * t);
   };
-  return { composer, n8, bloom, tone, setHeight, blurAt };
+  // The depth blur's current settings (renderer v3 applies the same blur).
+  const dof = () => {
+    const u = tilt.uniforms;
+    return { enabled: tiltPass.enabled, focus: u.get('focus')!.value as number, strength: u.get('strength')!.value as number, maxPx: u.get('maxPx')!.value as number };
+  };
+  return { composer, n8, bloom, tone, setHeight, blurAt, dof };
 }

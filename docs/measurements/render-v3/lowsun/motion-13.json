@@ -1,0 +1,79 @@
+{
+ "hour": "13",
+ "report": {
+  "civic": {
+   "default": {
+    "still": 43.1,
+    "jump1": 26.3,
+    "jump8": 29,
+    "jump32": 33.7,
+    "moving": 28.5
+   },
+   "every-frame-sun": {
+    "still": 38.5,
+    "jump1": 26.7,
+    "jump8": 29.2,
+    "jump32": 33.8,
+    "moving": 29
+   },
+   "no-motion-cap": {
+    "still": 43.4,
+    "jump1": 26,
+    "jump8": 27.4,
+    "jump32": 30.5,
+    "moving": 27.7
+   },
+   "no-accumulation": {
+    "still": 27.5,
+    "jump1": 26.7,
+    "jump8": 26.7,
+    "jump32": 26.7,
+    "moving": 29.1
+   },
+   "default-again": {
+    "still": 44.6,
+    "jump1": 26.3,
+    "jump8": 29,
+    "jump32": 33.7,
+    "moving": 28.5
+   }
+  },
+  "street": {
+   "default": {
+    "still": 48,
+    "jump1": 33.3,
+    "jump8": 37,
+    "jump32": 42,
+    "moving": 35.9
+   },
+   "every-frame-sun": {
+    "still": 42.3,
+    "jump1": 33.9,
+    "jump8": 37.5,
+    "jump32": 42.2,
+    "moving": 36.7
+   },
+   "no-motion-cap": {
+    "still": 47.8,
+    "jump1": 32.8,
+    "jump8": 34.9,
+    "jump32": 39.3,
+    "moving": 35.1
+   },
+   "no-accumulation": {
+    "still": 31.9,
+    "jump1": 35.3,
+    "jump8": 35.3,
+    "jump32": 35.3,
+    "moving": 37.9
+   },
+   "default-again": {
+    "still": 49.1,
+    "jump1": 33.2,
+    "jump8": 37,
+    "jump32": 42,
+    "moving": 35.9
+   }
+  }
+ }
+}

@@ -3,6 +3,9 @@ name: Deploy viewer to GitHub Pages
 on:
   push:
     branches: [main]
+  # Pull requests run the build only (no deploy), so a broken build shows before merge.
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -11,7 +14,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -29,12 +32,26 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: node tools/test-data-cache.mjs
+      # Renderer v3 (render-v3, Rust + wgpu) builds to wasm in npm run build (tools/build-wasm.mjs):
+      # it needs the wasm32 target and wasm-bindgen-cli at the version pinned in Cargo.lock.
+      - id: bindgen
+        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' render-v3/Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/wasm-bindgen
+            ~/.cargo/registry
+            web/render-v3/target
+          key: rust-${{ runner.os }}-bindgen-${{ steps.bindgen.outputs.version }}-${{ hashFiles('web/render-v3/Cargo.lock') }}
+      - run: rustup target add wasm32-unknown-unknown
+      - run: test -x ~/.cargo/bin/wasm-bindgen || cargo install wasm-bindgen-cli --version ${{ steps.bindgen.outputs.version }} --locked
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web/dist
 
   deploy:
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     environment:

@@ -65,7 +65,13 @@ export interface MeshletConfig {
   shadowMinSize: number;
 }
 
+// Renderer v3: receives each tile's cluster table at its global slots (web/src/v3/v3.ts).
+export interface ClusterSink {
+  clusters(slotStart: number, clusters: Uint16Array, starts: Uint32Array): void;
+}
+
 export class Meshlets {
+  clusterSink: ClusterSink | null = null;
   readonly pool: QuadPool;
   // Per-tile copies of the cluster-ordered records: only the in-page benchmark's A/B variants need them.
   private readonly keepRecords: boolean;
@@ -99,6 +105,7 @@ export class Meshlets {
     for (let c = 0, s = start; c < n; c++) { starts[c] = s; s += clusters[c * CLUSTER_FIELDS + 7]; }
     const geo = this.instances(n);
     const slotStart = this.slots.allocate(n);
+    this.clusterSink?.clusters(slotStart, clusters, starts);
     geo.userData = { meshlet: true, records: this.keepRecords ? records : null, clusters, starts, poolStart: start, quads, poolBytes: quads * 16, complete: true, slotStart };
     this.fill(geo, null);
     geo.boundingBox = new THREE.Box3(new THREE.Vector3(...bounds.slice(0, 3)), new THREE.Vector3(...bounds.slice(3, 6)));

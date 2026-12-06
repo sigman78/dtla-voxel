@@ -1,0 +1,7 @@
+{
+  "note": "Still camera, 13:00, UHD 770, fixed 2x2 pick. PSNR (dB) of the v3 screenshot against a 62-sample reference (v3hist=62); mean luma 0-255 over the 3D view. ref2 = a second page load with v3hist=62.",
+  "default": { "ref2": 58.2, "hist32": 41.9, "accum_off": 30.3, "luma": { "ref": 161.39, "ref2": 161.39, "hist32": 161.62, "accum_off": 162.21 } },
+  "civic":   { "ref2": 54.4, "hist32": 39.2, "accum_off": 27.5, "luma": { "ref": 117.63, "ref2": 117.63, "hist32": 117.44, "accum_off": 116.68 } },
+  "street":  { "ref2": 57.0, "hist32": 42.9, "accum_off": 31.9, "luma": { "ref": 116.60, "ref2": 116.60, "hist32": 116.89, "accum_off": 117.71 } },
+  "jump_1spp_baseline": { "civic": 28.4, "street": 36.7 }
+}

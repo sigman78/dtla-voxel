@@ -1,0 +1,459 @@
+{
+  "date": "2026-12-06T01:54:29.788Z",
+  "browser": "159.0.8154.6",
+  "luid": "0,65356",
+  "viewport": {
+    "width": 1600,
+    "height": 1000
+  },
+  "sampleMs": 3000,
+  "rounds": 2,
+  "revision": "2913c0ccc2a3a9ee3b1f6437ab38c846b1b24050",
+  "worktreeDirty": true,
+  "runs": [
+    {
+      "view": "default",
+      "v3": {
+        "keys": 70,
+        "renderer": "v3",
+        "summary": {
+          "cull": {
+            "mean": 0.048,
+            "median": 0.048,
+            "n": 193
+          },
+          "geometry": {
+            "mean": 0.694,
+            "median": 0.697,
+            "n": 193
+          },
+          "hiz": {
+            "mean": 0.104,
+            "median": 0.104,
+            "n": 193
+          },
+          "lighting": {
+            "mean": 0.605,
+            "median": 0.608,
+            "n": 193
+          },
+          "shade": {
+            "mean": 0.351,
+            "median": 0.35,
+            "n": 193
+          },
+          "composite": {
+            "mean": 0.057,
+            "median": 0.057,
+            "n": 193
+          },
+          "phase2": {
+            "mean": 0.099,
+            "median": 0.099,
+            "n": 193
+          },
+          "swr": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "swrClusters": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "bloom": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "smaa": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "scene": {
+            "mean": 1.902,
+            "median": 1.906,
+            "n": 193
+          },
+          "post": {
+            "mean": 0.057,
+            "median": 0.057,
+            "n": 193
+          },
+          "frame": {
+            "mean": 1.96,
+            "median": 1.964,
+            "n": 193
+          },
+          "clusters": {
+            "mean": 15805,
+            "median": 15805,
+            "n": 193
+          },
+          "quads": {
+            "mean": 1004907,
+            "median": 1004907,
+            "n": 193
+          },
+          "tested": {
+            "mean": 24760,
+            "median": 24760,
+            "n": 193
+          },
+          "occluded": {
+            "mean": 33,
+            "median": 33,
+            "n": 193
+          },
+          "phase2Clusters": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "cpu": {
+            "mean": 0.546,
+            "median": 0.6,
+            "n": 193
+          }
+        },
+        "errors": [],
+        "loadMs": 12189
+      }
+    },
+    {
+      "view": "civic",
+      "v3": {
+        "keys": 447,
+        "renderer": "v3",
+        "summary": {
+          "cull": {
+            "mean": 0.057,
+            "median": 0.057,
+            "n": 193
+          },
+          "geometry": {
+            "mean": 1.081,
+            "median": 1.084,
+            "n": 193
+          },
+          "hiz": {
+            "mean": 0.065,
+            "median": 0.065,
+            "n": 193
+          },
+          "lighting": {
+            "mean": 0.947,
+            "median": 0.948,
+            "n": 193
+          },
+          "shade": {
+            "mean": 0.461,
+            "median": 0.461,
+            "n": 193
+          },
+          "composite": {
+            "mean": 0.072,
+            "median": 0.072,
+            "n": 193
+          },
+          "phase2": {
+            "mean": 0.078,
+            "median": 0.079,
+            "n": 193
+          },
+          "swr": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "swrClusters": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "bloom": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "smaa": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "scene": {
+            "mean": 2.69,
+            "median": 2.695,
+            "n": 193
+          },
+          "post": {
+            "mean": 0.072,
+            "median": 0.072,
+            "n": 193
+          },
+          "frame": {
+            "mean": 2.762,
+            "median": 2.767,
+            "n": 193
+          },
+          "clusters": {
+            "mean": 14811,
+            "median": 14811,
+            "n": 193
+          },
+          "quads": {
+            "mean": 936191,
+            "median": 936191,
+            "n": 193
+          },
+          "tested": {
+            "mean": 74546,
+            "median": 74546,
+            "n": 193
+          },
+          "occluded": {
+            "mean": 875,
+            "median": 875,
+            "n": 193
+          },
+          "phase2Clusters": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "cpu": {
+            "mean": 0.612,
+            "median": 0.6,
+            "n": 193
+          }
+        },
+        "errors": [],
+        "loadMs": 14887
+      }
+    },
+    {
+      "view": "bunkerhill",
+      "v3": {
+        "keys": 472,
+        "renderer": "v3",
+        "summary": {
+          "cull": {
+            "mean": 0.082,
+            "median": 0.081,
+            "n": 193
+          },
+          "geometry": {
+            "mean": 1.65,
+            "median": 1.652,
+            "n": 193
+          },
+          "hiz": {
+            "mean": 0.072,
+            "median": 0.068,
+            "n": 193
+          },
+          "lighting": {
+            "mean": 1.414,
+            "median": 1.418,
+            "n": 193
+          },
+          "shade": {
+            "mean": 0.475,
+            "median": 0.475,
+            "n": 193
+          },
+          "composite": {
+            "mean": 0.057,
+            "median": 0.057,
+            "n": 193
+          },
+          "phase2": {
+            "mean": 0.085,
+            "median": 0.085,
+            "n": 193
+          },
+          "swr": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "swrClusters": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "bloom": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "smaa": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "scene": {
+            "mean": 3.778,
+            "median": 3.78,
+            "n": 193
+          },
+          "post": {
+            "mean": 0.057,
+            "median": 0.057,
+            "n": 193
+          },
+          "frame": {
+            "mean": 3.836,
+            "median": 3.839,
+            "n": 193
+          },
+          "clusters": {
+            "mean": 22756,
+            "median": 22756,
+            "n": 193
+          },
+          "quads": {
+            "mean": 1438299,
+            "median": 1438299,
+            "n": 193
+          },
+          "tested": {
+            "mean": 82359,
+            "median": 82359,
+            "n": 193
+          },
+          "occluded": {
+            "mean": 5662,
+            "median": 5662,
+            "n": 193
+          },
+          "phase2Clusters": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "cpu": {
+            "mean": 0.639,
+            "median": 0.7,
+            "n": 193
+          }
+        },
+        "errors": [],
+        "loadMs": 16399
+      }
+    },
+    {
+      "view": "street",
+      "v3": {
+        "keys": 414,
+        "renderer": "v3",
+        "summary": {
+          "cull": {
+            "mean": 0.021,
+            "median": 0.02,
+            "n": 193
+          },
+          "geometry": {
+            "mean": 0.371,
+            "median": 0.372,
+            "n": 193
+          },
+          "hiz": {
+            "mean": 0.063,
+            "median": 0.062,
+            "n": 193
+          },
+          "lighting": {
+            "mean": 0.464,
+            "median": 0.464,
+            "n": 193
+          },
+          "shade": {
+            "mean": 0.352,
+            "median": 0.35,
+            "n": 193
+          },
+          "composite": {
+            "mean": 0.052,
+            "median": 0.056,
+            "n": 193
+          },
+          "phase2": {
+            "mean": 0.077,
+            "median": 0.077,
+            "n": 193
+          },
+          "swr": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "swrClusters": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "bloom": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "smaa": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "scene": {
+            "mean": 1.348,
+            "median": 1.347,
+            "n": 193
+          },
+          "post": {
+            "mean": 0.052,
+            "median": 0.056,
+            "n": 193
+          },
+          "frame": {
+            "mean": 1.4,
+            "median": 1.398,
+            "n": 193
+          },
+          "clusters": {
+            "mean": 6937,
+            "median": 6937,
+            "n": 193
+          },
+          "quads": {
+            "mean": 438667,
+            "median": 438667,
+            "n": 193
+          },
+          "tested": {
+            "mean": 69191,
+            "median": 69191,
+            "n": 193
+          },
+          "occluded": {
+            "mean": 15256,
+            "median": 15256,
+            "n": 193
+          },
+          "phase2Clusters": {
+            "mean": 0,
+            "median": 0,
+            "n": 193
+          },
+          "cpu": {
+            "mean": 0.642,
+            "median": 0.7,
+            "n": 193
+          }
+        },
+        "errors": [],
+        "loadMs": 15551
+      }
+    }
+  ]
+}

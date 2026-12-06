@@ -25,6 +25,8 @@ uniform mat4 modelMatrix; uniform mat4 modelViewMatrix; uniform mat4 projectionM
 in vec3 position;
 ${POOL_PARS}
 uniform highp sampler2D uPrevVis; uniform highp sampler2D uCurVis; uniform int uPhase;
+// The tile's LOD index (log2 of its scale) while the F4 LOD view is on, else 0.
+uniform uint uLod;
 flat out uint vQuad; flat out uint vOrigin;
 void main() {
   // Occlusion phases (occlusion.ts): 1 = clusters visible last frame, 2 = newly visible ones.
@@ -39,7 +41,8 @@ void main() {
   loadQuad();
   vQuad = qCluster.x + min(uint(gl_VertexID) >> 2u, qCount - 1u) + 1u;
   vec3 o = modelMatrix[3].xyz;
-  vOrigin = uint(o.x + 0.5) | (uint(o.z + 0.5) << 16u);
+  // Tile origins are multiples of the 128 m tile size: the low two bits carry the LOD index.
+  vOrigin = (uint(o.x + 0.5) | uLod) | (uint(o.z + 0.5) << 16u);
   gl_Position = projectionMatrix * (modelViewMatrix * vec4(quadPosition(), 1.0));
   ${POOL_KILL}
 }`;
@@ -51,7 +54,7 @@ void main() { visOut = uvec4(vQuad, vOrigin, 0u, 0u); }`;
 function makeVisMaterial(uniforms: VoxelUniforms, polygonOffset: boolean, phase: number, bits: Record<string, THREE.IUniform>) {
   const mat = new THREE.RawShaderMaterial({
     glslVersion: THREE.GLSL3, vertexShader: VIS_VERTEX, fragmentShader: VIS_FRAGMENT,
-    uniforms: { uQuadPool: uniforms.uQuadPool, uPhase: { value: phase }, ...bits },
+    uniforms: { uQuadPool: uniforms.uQuadPool, uPhase: { value: phase }, uLod: { value: 0 }, ...bits },
   });
   if (polygonOffset) Object.assign(mat, { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
   return mat;
@@ -71,7 +74,8 @@ const DECODE = (angledBias: string) => `
     vec3 qO = vec3(float(rec.x & 65535u), float(rec.x >> 16u), float(rec.y & 65535u));
     vec2 qS = vec2(float(rec.y >> 16u), float(rec.z & 65535u));
     uint fx = rec.w & 65535u, fy = rec.w >> 16u;
-    vec3 tileO = vec3(float(vis.y & 65535u), 0.0, float(vis.y >> 16u));
+    vec3 tileO = vec3(float(vis.y & 65532u), 0.0, float(vis.y >> 16u));
+    gLod = vis.y & 3u;
     float nByte = float(fx & 255u), nAx = mod(nByte, 8.0), nAng = floor(nByte / 8.0 + 0.01);
     vec3 objectNormal = nAng > 0.5 ? vec3(cos((nAng - 1.0) * 0.261799), 0., sin((nAng - 1.0) * 0.261799)) : normalFromIdx(nAx);
     uint axis = uint(nAx + 0.5) >> 1u;
@@ -144,8 +148,8 @@ function makeShadingMaterial(uniforms: VoxelUniforms, vis: Record<string, THREE.
     fs = deVary(fs, ['vViewPosition', 'vVox', 'vN', 'vFacadeN', 'vAO', 'vGz', 'vPal']);
     fs = fs.replace('#include <common>', `#include <common>
       uniform highp usampler2D uVis; uniform highp sampler2D uVisDepth; uniform highp usampler2D uQuadPool;
-      uniform mat4 uInvViewProj; uniform vec2 uVisSize;
-      bool visEmpty; bool gStraddle; vec3 gDx; vec3 gDy;
+      uniform mat4 uInvViewProj; uniform vec2 uVisSize; uniform float uLodDebug;
+      bool visEmpty; bool gStraddle; vec3 gDx; vec3 gDy; uint gLod;
       vec3 visRay(vec2 frag, int dim, float plane) {
         vec4 far = uInvViewProj * vec4(frag / uVisSize * 2.0 - 1.0, 1.0, 1.0);
         vec3 dir = far.xyz / far.w - cameraPosition;
@@ -167,7 +171,13 @@ function makeShadingMaterial(uniforms: VoxelUniforms, vis: Record<string, THREE.
         if (i < 4.5) return vec3(0., -1., 0.); return vec3(0., 1., 0.);
       }`);
     fs = fs.replace(/void main\(\) \{/, `void main() {${DECODE(profile.shadows.angledWallBiasMultiplier.toFixed(6))}`);
-    fs = fs.replace('#include <opaque_fragment>', 'if (visEmpty) discard;\n#include <opaque_fragment>');
+    // F4 LOD view: v1's per-LOD debug tint (LOD_DEBUG_COLORS, linear), from the LOD index in the buffer.
+    fs = fs.replace('#include <opaque_fragment>', `if (visEmpty) discard;
+      if (uLodDebug > 0.5) {
+        vec3 lodColors[4] = vec3[4](vec3(0.0561, 0.6939, 0.4342), vec3(0.0931, 0.3763, 1.0), vec3(1.0, 0.5089, 0.0595), vec3(0.8070, 0.1845, 0.7305));
+        outgoingLight = mix(outgoingLight, lodColors[min(gLod, 3u)] * mix(0.65, 1.0, vAO), 0.7);
+      }
+      #include <opaque_fragment>`);
     if (/\bvarying\b/.test(fs)) throw new Error('visibility shading: unconverted varying');
     shader.fragmentShader = fs;
   };
@@ -175,6 +185,13 @@ function makeShadingMaterial(uniforms: VoxelUniforms, vis: Record<string, THREE.
   mat.customProgramCacheKey = () => key() + '-vis-shade';
   mat.depthFunc = THREE.LessEqualDepth;
   return mat;
+}
+
+// three.js calls onBeforeRender with the object as `this`, just before binding the material's program.
+function setLod(this: THREE.Object3D, _r: unknown, _s: unknown, _c: unknown, _g: unknown, material: THREE.Material) {
+  const m = material as THREE.RawShaderMaterial;
+  m.uniforms.uLod.value = Math.min(3, Math.max(0, Math.round(Math.log2(this.userData.s ?? 1))));
+  m.uniformsNeedUpdate = true;
 }
 
 // Colour-pass no-op for a tile that must stay camera-visible only so that it casts (see render step 2).
@@ -189,6 +206,9 @@ const restoreColour = (_r: unknown, _s: unknown, _c: unknown, geometry: THREE.Bu
 
 export class VisibilityBuffer {
   enabled = true;
+  // F4: tint tiles by LOD (v1 swaps tile materials; here the LOD index rides in the visibility buffer).
+  get lodDebug() { return this.visUniforms.uLodDebug.value > 0; }
+  set lodDebug(on: boolean) { this.visUniforms.uLodDebug.value = on ? 1 : 0; }
   // Research: 'nophase2' skips the newly-visible pass, 'notest' also freezes the cluster bits (static camera only).
   occMode: 'full' | 'nophase2' | 'notest' = 'full';
   readonly stats = { tiles: 0 };
@@ -198,6 +218,7 @@ export class VisibilityBuffer {
   private readonly visUniforms = {
     uVis: { value: null as THREE.Texture | null }, uVisDepth: { value: null as THREE.Texture | null },
     uInvViewProj: { value: new THREE.Matrix4() }, uVisSize: { value: new THREE.Vector2(1, 1) },
+    uLodDebug: { value: 0 },
   };
   private readonly quad: THREE.Mesh;
   private readonly meshes: THREE.Mesh[] = [];
@@ -297,6 +318,8 @@ export class VisibilityBuffer {
       const occ = this.occlusion?.enabled ? this.occlusion : null;
       const isFoliage = this.meshes.map(m => m.material === foliage ? 1 : 0);
       const phase = (k: number) => { for (let i = 0; i < this.meshes.length; i++) this.meshes[i].material = this.vis[k][isFoliage[i]]; };
+      // The LOD view sets each tile's LOD index before its draw (materials are shared between tiles).
+      if (this.lodDebug) for (const m of this.meshes) m.onBeforeRender = setLod;
       phase(occ ? 1 : 0);
       renderer.setRenderTarget(target);
       renderer.setClearColor(0x000000, 0);
@@ -314,7 +337,10 @@ export class VisibilityBuffer {
         }
         occ.swap();
       }
-      for (let i = 0; i < this.meshes.length; i++) this.meshes[i].material = this.materials[i];
+      for (let i = 0; i < this.meshes.length; i++) {
+        const m = this.meshes[i]; m.material = this.materials[i]; delete (m as Partial<THREE.Mesh>).onBeforeRender;
+      }
+      for (const pair of this.vis) for (const v of pair) v.uniforms.uLod.value = 0;
       renderer.setClearColor(this.clear, clearAlpha);
       shadow.autoUpdate = autoUpdate; shadow.needsUpdate = needsUpdate;
       // 2. Forward pass for everything else (sky, beacons); refreshes the shadow map when it is due.
