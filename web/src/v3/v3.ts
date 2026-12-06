@@ -32,7 +32,7 @@ export class V3 {
   readonly canvas: HTMLCanvasElement;
   readonly frameBlock = new FrameBlock();
   options: FrameOptions = { debugClusters: false, occlusion: false, shadows: false, ao: false, aoRadius: 6, swr: false, swrExtent: 32,
-    bloom: true, dof: true, dofLens: true, dofScale: 1.7, smaa: true, accumulate: true, sunInterleave: true };
+    bloom: true, dof: true, dofLens: true, dofScale: 1.5, smaa: true, accumulate: true, sunInterleave: true };
   // Accumulated ray-traced light keeps up to this many samples per pixel (at most 62).
   history = 32;
   // While the camera moves, history is resampled every frame and blurs; keep fewer samples.

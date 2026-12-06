@@ -308,7 +308,7 @@ async function boot() {
       if (qs.has('v3swrpx')) v3.options.swrExtent = +qs.get('v3swrpx')!;
       // The v2 post chain (bloom, depth blur, SMAA) and accumulation of the traced light: on unless
       // ?v3bloom=0, ?v3dof=0 (or ?tilt=0), ?v3aa=0, ?v3accum=0. The depth of field is a thin lens;
-      // ?v3dof=tilt keeps v2's depth blur, ?v3dofk=X scales the lens blur (default 1.7).
+      // ?v3dof=tilt keeps v2's depth blur, ?v3dofk=X scales the lens blur (default 1.5).
       v3.options.bloom = qs.get('v3bloom') !== '0';
       v3.options.dof = qs.get('v3dof') !== '0';
       v3.options.dofLens = qs.get('v3dof') !== 'tilt';
