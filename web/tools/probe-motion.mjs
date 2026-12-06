@@ -4,6 +4,8 @@
 // the target) and capture frames 1, 8 and 32 after it; converge again, orbit 0.5 degrees per frame
 // for 30 rendered frames and capture the last. Each capture is compared (PSNR, 3D view only) with a
 // converged 62-sample reference at the same pose (configuration "ref", interleaving off).
+// All configurations run in one page load per view (they are runtime settings), so streaming
+// differences between page loads do not enter the comparison.
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { STREET } from '../src/bench/benchPage.js';
@@ -12,12 +14,14 @@ const exe = fs.readdirSync(pw).filter(n => /^chromium-\d+$/.test(n)).sort((a, b)
 const b = await chromium.launch({ executablePath: exe, headless: true, args: ['--enable-gpu', '--ignore-gpu-blocklist'] });
 const [out, hour = '13', viewArg = 'civic,street'] = process.argv.slice(2);
 fs.mkdirSync(out, { recursive: true });
+const DEFAULTS = { history: 32, sunInterleave: true, moveCap: 4, accumulate: true };
 const CONFIGS = [
-  ['ref', 'v3hist=62&v3sunil=0'],
-  ['default', ''],
-  ['every-frame-sun', 'v3sunil=0'],
-  ['no-motion-cap', 'v3movecap=32'],
-  ['no-accumulation', 'v3accum=0'],
+  ['ref', { history: 62, sunInterleave: false }],
+  ['default', {}],
+  ['every-frame-sun', { sunInterleave: false }],
+  ['no-motion-cap', { moveCap: 32 }],
+  ['no-accumulation', { accumulate: false }],
+  ['default-again', {}], // the same page's noise floor
 ];
 const shots = {};
 async function psnr(page, a, b) {
@@ -32,11 +36,11 @@ async function psnr(page, a, b) {
 const report = {};
 for (const view of viewArg.split(',')) {
   report[view] = {};
-  for (const [name, q] of CONFIGS) {
-    const p = await b.newPage({ viewport: { width: 1600, height: 1000 } });
-    p.on('pageerror', e => console.log('pageerror', String(e)));
+  const p = await b.newPage({ viewport: { width: 1600, height: 1000 } });
+  p.on('pageerror', e => console.log('pageerror', String(e)));
+  {
     const vq = view === 'street' ? `cam=${STREET.pos.join(',')},${STREET.target.join(',')}` : `view=${view}`;
-    await p.goto(`${process.env.URL || 'http://localhost:5177/'}?${vq}&renderer=v3&continuous=1&hour=${hour}&date=11-02&bench=probe${q ? '&' + q : ''}`);
+    await p.goto(`${process.env.URL || 'http://localhost:5177/'}?${vq}&renderer=v3&continuous=1&hour=${hour}&date=11-02&bench=probe&v3dof=tilt`);
     await p.waitForFunction(() => window.__city?.complete, null, { timeout: 300000 });
     if (view === 'street') await p.evaluate(({ pos, target, eye, look }) => {
       const { camera, controls } = window.__three, w = window.__bench.streamer.world, g = w.groundAt(pos[0], pos[2]);
@@ -44,6 +48,7 @@ for (const view of viewArg.split(',')) {
     }, STREET);
     await p.waitForTimeout(3000);
     await p.waitForFunction(() => window.__city?.complete, null, { timeout: 300000 });
+    await p.waitForTimeout(3000); // let late tile meshes land before freezing
     await p.evaluate(() => {
       const T = window.__three, S = window.__bench.streamer, v3 = T.v3;
       S.update = () => {}; S.flush = () => {};
@@ -53,6 +58,10 @@ for (const view of viewArg.split(',')) {
       window.__orbit = (deg) => { const y = deg * Math.PI / 180, c = Math.cos(y), s = Math.sin(y);
         camera.position.set(t.x + p0.x * c - p0.z * s, t.y + p0.y, t.z + p0.x * s + p0.z * c); controls.update(); };
     });
+  }
+  for (const [name, cfg] of CONFIGS) {
+    await p.evaluate((c) => { const v3 = window.__three.v3; v3.history = c.history; v3.moveCap = c.moveCap;
+      v3.options.sunInterleave = c.sunInterleave; v3.options.accumulate = c.accumulate; }, { ...DEFAULTS, ...cfg });
     const settle = async (deg) => { await p.evaluate((d) => { window.__gate.limit = Infinity; window.__orbit(d); }, deg); await p.waitForTimeout(3000); };
     const cap = {};
     await settle(0); cap.still = await p.screenshot();
@@ -60,7 +69,7 @@ for (const view of viewArg.split(',')) {
       await settle(20); cap.ref20 = await p.screenshot();
       await settle(15); cap.ref15 = await p.screenshot();
       shots[view] = { still: cap.still, ref20: cap.ref20, ref15: cap.ref15 };
-      await p.close(); continue;
+      continue;
     }
     for (const k of [1, 8, 32]) {
       await settle(0);
@@ -82,8 +91,8 @@ for (const view of viewArg.split(',')) {
     fs.writeFileSync(path.join(out, `${view}-${name}-moving.png`), cap.moving);
     report[view][name] = row;
     console.log(view, hour, name.padEnd(16), JSON.stringify(row));
-    await p.close();
   }
+  await p.close();
 }
 fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify({ hour, report }, null, 1));
 await b.close();
