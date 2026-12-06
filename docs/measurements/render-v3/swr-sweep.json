@@ -1,0 +1,111 @@
+{
+ "date": "2026-12-05",
+ "gpu": "Intel UHD 770 (headless Chromium)",
+ "viewport": [
+  1600,
+  1000
+ ],
+ "hour": 13,
+ "note": "v3 with occlusion, ray-traced shadows/AO off; scene = cull+geometry+hiz+phase2(incl. merge)+swr+shade; ms medians",
+ "rows": [
+  {
+   "swrpx": "off",
+   "default": {
+    "geo": 4.72,
+    "swr": 0,
+    "swrClusters": 0,
+    "scene": 9.04
+   },
+   "bunkerhill": {
+    "geo": 6.75,
+    "swr": 0,
+    "swrClusters": 0,
+    "scene": 12.71
+   },
+   "street": {
+    "geo": 2.49,
+    "scene": 8.26
+   }
+  },
+  {
+   "swrpx": 8,
+   "default": {
+    "geo": 4.72,
+    "swr": 0.46,
+    "swrClusters": 32,
+    "scene": 9.9
+   },
+   "bunkerhill": {
+    "geo": 6.75,
+    "swr": 0.46,
+    "swrClusters": 34,
+    "scene": 13.57
+   }
+  },
+  {
+   "swrpx": 16,
+   "default": {
+    "geo": 4.33,
+    "swr": 0.79,
+    "swrClusters": 1433,
+    "scene": 9.83
+   },
+   "bunkerhill": {
+    "geo": 6.68,
+    "swr": 0.52,
+    "swrClusters": 394,
+    "scene": 13.5
+   }
+  },
+  {
+   "swrpx": 32,
+   "default": {
+    "geo": 2.1,
+    "swr": 3.28,
+    "swrClusters": 8856,
+    "scene": 10.16
+   },
+   "bunkerhill": {
+    "geo": 5.31,
+    "swr": 1.77,
+    "swrClusters": 5041,
+    "scene": 13.44
+   },
+   "street": {
+    "geo": 2.42,
+    "swr": 0.59,
+    "swrClusters": 233,
+    "scene": 9.18
+   }
+  },
+  {
+   "swrpx": 64,
+   "default": {
+    "geo": 0.39,
+    "swr": 6.75,
+    "swrClusters": 14591,
+    "scene": 11.86
+   },
+   "bunkerhill": {
+    "geo": 3.34,
+    "swr": 6.09,
+    "swrClusters": 11797,
+    "scene": 15.79
+   }
+  }
+ ],
+ "fidelity_vs_hw_swrpx32": {
+  "default": {
+   "psnr": 49.3,
+   "over8": "0.03%"
+  },
+  "bunkerhill": {
+   "psnr": 54.5,
+   "over8": "0.01%"
+  },
+  "street": {
+   "psnr": 68.6,
+   "over8": "0.00%"
+  }
+ }
+}

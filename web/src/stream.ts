@@ -47,6 +47,8 @@ export class TileStreamer implements ColumnSource {
   readonly world: World;
   readonly packed: boolean;
   version = 0;
+  // Renderer v3 ray tracing also needs the foliage layer's columns.
+  keepFoliage = false;
   revision = 0;
   update: (camera: THREE.Camera) => void = () => {};
   private queue: TileNode[] = [];
@@ -237,7 +239,7 @@ export class TileStreamer implements ColumnSource {
         N: this.N,
         s: n.s,
         url: file(n.foliage ? `1f/${n.tx}_${n.ty}` : n.key),
-        keep: !n.foliage,
+        keep: !n.foliage || this.keepFoliage,
         ...(this.meshlets ? { cluster: CLUSTER_QUADS } : {}),
       };
       const transfer: Transferable[] = [];
@@ -293,6 +295,7 @@ export class TileStreamer implements ColumnSource {
         if (geo) {
           const mesh = new TileMesh(geo, this.materialFor(n));
           mesh.position.set(n.tx * this.N * n.s, 0, n.ty * this.N * n.s);
+          mesh.userData.s = n.s;
           n.waterBounds?.translate(mesh.position);
           mesh.updateMatrix();
           mesh.matrixAutoUpdate = false;

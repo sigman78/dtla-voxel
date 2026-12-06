@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DTLA renderer v3: WebGPU, Rust/wasm, ray-traced lighting</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.65 system-ui,sans-serif}body{max-width:1120px;margin:40px auto;padding:0 24px}h1{line-height:1.2}h2{margin-top:2.5em}h3{margin-top:1.8em}a{color:#3689ce}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;vertical-align:top;border-bottom:1px solid #8885;padding:10px}th{background:#8881}td.n,th.n{text-align:right}code,pre{background:#8881}pre{padding:16px;overflow:auto}.lead{font-size:1.2em}.note{border-left:4px solid #3689ce;padding:12px 18px;background:#3689ce0b}.warn{border-left:4px solid #c9822b;padding:12px 18px;background:#c9822b10}.table{overflow-x:auto}small,.muted{opacity:.75}li{margin:.45em 0}.good{font-weight:600}@media print{body{max-width:none;font-size:11px}a{color:inherit}table{break-inside:avoid}}
+</style>
+<h1>Renderer v3: WebGPU in Rust, GPU-driven culling and ray-traced sun shadows and AO</h1>
+<p class="lead">Renderer v3 moves the GPU side of the v2 renderer into Rust (wgpu, compiled to wasm) on WebGPU. It keeps v2's meshlets and visibility buffer, and adds GPU-driven culling with indirect draws, two-phase Hi-Z occlusion, and ray-traced sun shadows and ambient occlusion traced through the streamed voxel columns.</p>
+<p class="lead">With M4, v3 has v2's whole post chain (bloom, depth blur, grade, SMAA) and accumulates its ray-traced light over frames. On the reference integrated GPU a full v3 frame at 13:00 takes 17.6-25.0 ms against v2's 33-45 ms: 1.64-2.07x faster, on the same work (1.45-1.99x at 16:00, after the low-sun work). On an RTX 4080 v3 is 1.2-3.6x faster. A low sun stays v3's expensive case. M5 (far-field impostors) was measured and not built: with this camera, an impostor goes stale within one frame of any camera motion.</p>
+<p>Working record, 5 December 2026, branch <code>feat/render-v3</code>. v3 is opt-in through <code>?renderer=v3</code> and falls back to v2 when WebGPU or the wasm module is unavailable (checked). v2 stays the desktop default, <code>?renderer=v1</code> still works, and the mobile profile stays on v1. Raw aggregates: <a href="measurements/render-v3/">measurements/render-v3/</a>.</p>
+
+<h2 id="plan">Plan and status</h2>
+<div class="table"><table>
+<tr><th>Milestone</th><th>Content</th><th>Status</th></tr>
+<tr><td>M1</td><td>Rust/wgpu visibility-buffer slice. The v2 quad pool and cluster tables are mirrored into GPU buffers, with compute cull and indirect draws. Deferred shading is a full port of the voxel material, sky and three.js physical lighting, followed by tonemap and grade.</td><td class="good">done, measured</td></tr>
+<tr><td>M2</td><td>Two-phase Hi-Z occlusion: last frame's visible clusters first, then a depth pyramid, then everything tested against it. No CPU readback.</td><td class="good">done, lossless including after camera jumps; on by default in v3</td></tr>
+<tr><td>M3</td><td>Ray-traced sun shadows and AO through the voxel columns. WebGPU has no hardware ray tracing, so this is a software DDA in compute.</td><td class="good">done, on by default in v3; low-sun cost open</td></tr>
+<tr><td>M4</td><td>Bloom, depth of field, anti-aliasing, and temporal accumulation of the ray-traced light</td><td class="good">done, on by default in v3</td></tr>
+<tr><td>M5</td><td>Far-field impostors, held to the fidelity bar (the v2 study rejected a half-resolution far field at SSIM 0.84)</td><td>measured; not built: impostors go stale within one frame of camera motion (see M5)</td></tr>
+</table></div>
+
+<h2 id="results">Results</h2>
+<p>All runs share this setup:</p>
+<ul>
+<li>Headless Chromium (Playwright chromium-1255) on the integrated GPU (Intel UHD 770), 1600 x 1000, on 2 November.</li>
+<li>Streaming is frozen after load, and each view uses the same tile set in v2 and v3.</li>
+<li>Values are medians of per-frame GPU timestamps, in ms. v2 is timed per composer pass with <code>EXT_disjoint_timer_query_webgl2</code>.</li>
+<li>v2's final pass contains the grade, vignette and SMAA. Since M4, v3 runs the same chain: bloom, depth blur, the same grade and vignette, and SMAA with v2's preset. Tables marked M3 predate that and compare against v2 without bloom and depth of field.</li>
+</ul>
+<h3>Whole frame at 13:00, v2 vs v3 (M4, both with the full post chain)</h3>
+<div class="table"><table>
+<tr><th>View</th><th class="n">v2 scene</th><th class="n">v2 SSAO</th><th class="n">v2 bloom + DOF</th><th class="n">v2 final</th><th class="n">v2 full</th><th class="n">v3 scene</th><th class="n">v3 post</th><th class="n">v3 full</th><th class="n">Speed-up</th></tr>
+<tr><td>Overview</td><td class="n">15.83</td><td class="n">8.21</td><td class="n">5.05</td><td class="n">4.32</td><td class="n">33.41</td><td class="n">11.98</td><td class="n">6.13</td><td class="n good">18.12</td><td class="n">1.84x</td></tr>
+<tr><td>Civic Center</td><td class="n">18.38</td><td class="n">10.07</td><td class="n">4.90</td><td class="n">4.54</td><td class="n">37.89</td><td class="n">19.94</td><td class="n">6.02</td><td class="n good">25.96</td><td class="n">1.46x</td></tr>
+<tr><td>Bunker Hill</td><td class="n">25.77</td><td class="n">9.65</td><td class="n">5.54</td><td class="n">4.53</td><td class="n">45.49</td><td class="n">22.19</td><td class="n">6.28</td><td class="n good">28.47</td><td class="n">1.60x</td></tr>
+<tr><td>Street level</td><td class="n">21.47</td><td class="n">9.24</td><td class="n">6.33</td><td class="n">4.34</td><td class="n">41.38</td><td class="n">15.24</td><td class="n">6.88</td><td class="n good">22.12</td><td class="n">1.87x</td></tr>
+</table></div>
+<p>v3 post = bloom 1.66 + composite (depth blur, grade) 1.59-2.79 + SMAA 2.38-2.76 ms, against v2's 9.2-10.7 ms for bloom, depth of field and the final pass. Raw: <a href="measurements/render-v3/bench-m4.json">bench-m4.json</a>.</p>
+<h3>Whole frame at 13:00 on an RTX 4080 (M4)</h3>
+<div class="table"><table>
+<tr><th>View</th><th class="n">v2 full</th><th class="n">v3 scene</th><th class="n">v3 lighting</th><th class="n">v3 post</th><th class="n">v3 full</th><th class="n">Speed-up</th></tr>
+<tr><td>Overview</td><td class="n">9.21</td><td class="n">2.59</td><td class="n">0.94</td><td class="n">0.81</td><td class="n good">3.40</td><td class="n">2.7x</td></tr>
+<tr><td>Civic Center</td><td class="n">9.35</td><td class="n">3.78</td><td class="n">1.49</td><td class="n">0.79</td><td class="n good">4.57</td><td class="n">2.0x</td></tr>
+<tr><td>Bunker Hill</td><td class="n">6.74</td><td class="n">4.71</td><td class="n">1.81</td><td class="n">0.77</td><td class="n good">5.48</td><td class="n">1.2x</td></tr>
+<tr><td>Street level</td><td class="n">9.71</td><td class="n">1.98</td><td class="n">0.60</td><td class="n">0.71</td><td class="n good">2.69</td><td class="n">3.6x</td></tr>
+</table></div>
+<p>v3's scene passes read 30-90% higher here than in M3, including geometry (0.66 to 1.00-1.10 ms at the overview), whose work did not change. The rise repeats across runs and follows the M4 switches (overview / street level, whole frame):</p>
+<div class="table"><table>
+<tr><th>v3 configuration</th><th class="n">Geometry</th><th class="n">Lighting</th><th class="n">Post</th><th class="n">Full</th></tr>
+<tr><td>All M4 features off</td><td class="n">0.70 / 0.37</td><td class="n">0.61 / 0.46</td><td class="n">0.06 / 0.06</td><td class="n">1.96 / 1.40</td></tr>
+<tr><td>Accumulation only</td><td class="n">0.70 / 0.47</td><td class="n">0.82 / 0.48</td><td class="n">0.07 / 0.06</td><td class="n">2.21 / 1.53</td></tr>
+<tr><td>Post chain only</td><td class="n">1.13 / 0.68</td><td class="n">0.75 / 0.52</td><td class="n">0.78 / 0.70</td><td class="n">3.30 / 2.50</td></tr>
+<tr><td>All on (repeat run)</td><td class="n">1.10 / 0.71</td><td class="n">1.04 / 0.63</td><td class="n">0.78 / 0.72</td><td class="n">3.59 / 2.70</td></tr>
+</table></div>
+<p>Accumulation costs about 0.2 ms of lighting, as expected. The post chain costs 0.7-0.8 ms in its own passes, and the geometry pass reads 0.2-0.4 ms higher whenever it is on. The extra time is real (it shows in the whole frame), but it is charged to a pass whose work is unchanged. The likely cause is that the next frame's geometry timestamp starts while the previous frame's post passes are still finishing on the GPU; this is not confirmed. Either way, the post chain costs about 1.1-1.3 ms per frame on this GPU, and the speed-ups above include it. Raw: <a href="measurements/render-v3/bench-m4-4080.json">bench-m4-4080.json</a> and the <code>bench-m4-4080-*.json</code> variants.</p>
+<h3>Time of day, M4 (Civic Center / street level, whole frame, UHD 770)</h3>
+<div class="table"><table>
+<tr><th>Hour</th><th>Sun</th><th class="n">v2 full</th><th class="n">v3 full</th><th class="n">v3 lighting</th><th class="n">v3 post</th></tr>
+<tr><td>13:00</td><td>about 37 degrees</td><td class="n">37.9 / 41.4</td><td class="n good">26.0 / 22.1</td><td class="n">8.7 / 6.5</td><td class="n">6.0 / 6.9</td></tr>
+<tr><td>16:00</td><td>about 11 degrees, golden hour</td><td class="n">37.7 / 41.3</td><td class="n good">33.1 / 25.0</td><td class="n">15.6 / 9.6</td><td class="n">6.0 / 6.7</td></tr>
+<tr><td>17:00</td><td>at the horizon, faded</td><td class="n">37.8 / 41.4</td><td class="n good">20.7 / 18.0</td><td class="n">3.4 / 2.6</td><td class="n">5.8 / 6.5</td></tr>
+<tr><td>22:00</td><td>night (moon)</td><td class="n">37.7 / 41.5</td><td class="n good">24.6 / 20.6</td><td class="n">7.6 / 4.9</td><td class="n">5.4 / 6.6</td></tr>
+</table></div>
+<p>At 16:00 the Civic Center tile sets differ (576 tiles in v2, 517 in v3), so that cell is approximate. The low sun stays v3's worst case: 33 ms against v2's 38. Night views match v2 closely, bloom on lit windows included. Raw: <a href="measurements/render-v3/">bench-m4-h16/h17/h22.json</a>.</p>
+<h3>Whole frame at 13:00, v2 vs v3 (M3, before v3 had bloom and depth of field)</h3>
+<div class="table"><table>
+<tr><th>View</th><th class="n">v2 scene</th><th class="n">v2 SSAO</th><th class="n">v2 final</th><th class="n">v2 bloom + DOF</th><th class="n">v2 without bloom, DOF</th><th class="n">v3 frame</th><th class="n">Like for like</th><th class="n">vs full v2</th></tr>
+<tr><td>Overview</td><td class="n">15.82</td><td class="n">8.18</td><td class="n">4.24</td><td class="n">4.95</td><td class="n">28.24</td><td class="n good">12.32</td><td class="n">2.3x</td><td class="n">2.7x</td></tr>
+<tr><td>Civic Center</td><td class="n">18.38</td><td class="n">10.04</td><td class="n">4.58</td><td class="n">4.87</td><td class="n">33.00</td><td class="n good">20.05</td><td class="n">1.65x</td><td class="n">1.9x</td></tr>
+<tr><td>Bunker Hill</td><td class="n">25.86</td><td class="n">9.74</td><td class="n">4.53</td><td class="n">5.56</td><td class="n">40.13</td><td class="n good">22.35</td><td class="n">1.8x</td><td class="n">2.0x</td></tr>
+<tr><td>Street level</td><td class="n">21.51</td><td class="n">9.30</td><td class="n">4.32</td><td class="n">6.31</td><td class="n">35.13</td><td class="n good">15.53</td><td class="n">2.3x</td><td class="n">2.7x</td></tr>
+</table></div>
+<h3>Whole frame at 13:00 on an RTX 4080 (M3)</h3>
+<p>Same machine, discrete GPU. Both WebGL and WebGPU are pinned to the adapter with Chromium's <code>--use-adapter-luid</code> (<code>DGPU=1</code> in the bench). Power preference, the Windows per-app GPU setting and <code>--force_high_performance_gpu</code> all left WebGL and WebGPU on the iGPU. Timestamp quantization is off (<code>--disable-dawn-features=timestamp_quantization</code>); otherwise Chromium rounds WebGPU timestamps to 65.5 us.</p>
+<div class="table"><table>
+<tr><th>View</th><th class="n">v2 scene</th><th class="n">v2 SSAO</th><th class="n">v2 final</th><th class="n">v2 bloom + DOF</th><th class="n">v2 without bloom, DOF</th><th class="n">v3 frame</th><th class="n">v3 lighting</th><th class="n">Like for like</th><th class="n">vs full v2</th></tr>
+<tr><td>Overview</td><td class="n">6.36</td><td class="n">1.66</td><td class="n">0.35</td><td class="n">0.78</td><td class="n">8.37</td><td class="n good">1.82</td><td class="n">0.49</td><td class="n">4.6x</td><td class="n">5.0x</td></tr>
+<tr><td>Civic Center</td><td class="n">5.31</td><td class="n">2.63</td><td class="n">0.27</td><td class="n">0.97</td><td class="n">8.21</td><td class="n good">2.71</td><td class="n">0.88</td><td class="n">3.0x</td><td class="n">3.4x</td></tr>
+<tr><td>Bunker Hill</td><td class="n">4.71</td><td class="n">1.54</td><td class="n">0.24</td><td class="n">0.54</td><td class="n">6.49</td><td class="n good">3.74</td><td class="n">1.35</td><td class="n">1.7x</td><td class="n">1.9x</td></tr>
+<tr><td>Street level</td><td class="n">5.73</td><td class="n">2.48</td><td class="n">0.30</td><td class="n">0.75</td><td class="n">8.51</td><td class="n good">1.42</td><td class="n">0.45</td><td class="n">6.0x</td><td class="n">6.5x</td></tr>
+</table></div>
+<p>The 4080 scales v3 by 5-11x over the UHD 770 but v2 only by 4-6x. v2's frame stays above 6 ms even in light views, so it is bound by something other than raw GPU throughput (many small passes and the WebGL scene pass). At 1-4 ms per frame the GPU idles most of each 60 Hz interval and lowers its clocks. Treat differences under about 0.3 ms on this GPU as noise.</p>
+
+<h3>v3 passes at 13:00 (UHD 770, M3)</h3>
+<div class="table"><table>
+<tr><th>View</th><th class="n">Cull</th><th class="n">Geometry</th><th class="n">Hi-Z + phase 2</th><th class="n">Ray-traced lighting</th><th class="n">Shade</th><th class="n">Composite</th><th class="n">Clusters drawn</th><th class="n">Occluded</th></tr>
+<tr><td>Overview</td><td class="n">0.07</td><td class="n">4.72</td><td class="n">0.33</td><td class="n">2.36</td><td class="n">4.26</td><td class="n">0.59</td><td class="n">15805</td><td class="n">33</td></tr>
+<tr><td>Civic Center</td><td class="n">0.07</td><td class="n">4.72</td><td class="n">0.33</td><td class="n">8.26</td><td class="n">6.09</td><td class="n">0.59</td><td class="n">14811</td><td class="n">875</td></tr>
+<tr><td>Bunker Hill</td><td class="n">0.13</td><td class="n">6.75</td><td class="n">0.40</td><td class="n">8.45</td><td class="n">5.96</td><td class="n">0.59</td><td class="n">22754</td><td class="n">5664</td></tr>
+<tr><td>Street level</td><td class="n">0.07</td><td class="n">2.49</td><td class="n">0.33</td><td class="n">6.16</td><td class="n">5.83</td><td class="n">0.59</td><td class="n">6927</td><td class="n">15266</td></tr>
+</table></div>
+<p>CPU time for v3's per-frame JavaScript (tile list, frame block, submit) is 0.4-0.6 ms.</p>
+<h3>Time of day (Civic Center / street level, whole frame, M3)</h3>
+<div class="table"><table>
+<tr><th>Hour</th><th>Sun</th><th class="n">v2 full</th><th class="n">v3 frame</th><th class="n">v3 lighting</th></tr>
+<tr><td>13:00</td><td>about 37 degrees</td><td class="n">37.9 / 41.4</td><td class="n">20.1 / 15.5</td><td class="n">8.3 / 6.2</td></tr>
+<tr><td>16:00</td><td>about 11 degrees, golden hour</td><td class="n">38.1 / 41.5</td><td class="n">26.9 / 18.6</td><td class="n">15.0 / 9.2</td></tr>
+<tr><td>17:00</td><td>at the horizon, faded</td><td class="n">38.0 / 41.6</td><td class="n">15.0 / 11.9</td><td class="n">3.0 / 2.4</td></tr>
+<tr><td>22:00</td><td>night (moon)</td><td class="n">37.9 / 41.8</td><td class="n">19.3 / 14.2</td><td class="n">7.1 / 4.6</td></tr>
+</table></div>
+<h3>By milestone (v3 scene GPU time without post, 13:00)</h3>
+<div class="table"><table>
+<tr><th>View</th><th class="n">M1 (no occlusion, no shadows)</th><th class="n">M2 (+ occlusion)</th><th class="n">M3 (+ ray-traced shadows and AO)</th><th class="n">M4 (+ accumulation)</th></tr>
+<tr><td>Overview</td><td class="n">8.45</td><td class="n">8.72</td><td class="n">11.73</td><td class="n">11.98</td></tr>
+<tr><td>Civic Center</td><td class="n">10.22</td><td class="n">10.36</td><td class="n">19.46</td><td class="n">19.94</td></tr>
+<tr><td>Bunker Hill</td><td class="n">13.63</td><td class="n">12.39</td><td class="n">21.76</td><td class="n">22.19</td></tr>
+<tr><td>Street level</td><td class="n">11.93</td><td class="n">8.00</td><td class="n">14.94</td><td class="n">15.24</td></tr>
+</table></div>
+<div class="warn">Caveats:
+<ul>
+<li>v2's shadow map only re-renders when invalidated (sun or tile changes), so it costs nothing on these static frames. v3 traces its shadows every frame.</li>
+<li>Only this machine's two GPUs (UHD 770, RTX 4080) have been measured. v3 has not run on the MacBook or a phone.</li>
+</ul></div>
+
+<h2 id="architecture">Architecture</h2>
+<p>JavaScript keeps the app: streaming, tile selection, camera, daylight and UI. The v2 mesher, quad pool allocator and cluster tables are unchanged. Two small hooks (<code>QuadPool.sink</code> and <code>Meshlets.clusterSink</code>) mirror pool writes and cluster tables into GPU buffers once per tile. Each frame, JavaScript sends only a 236-float frame block (camera, lights, sky, options; <code>web/src/v3/frame.ts</code>) and the visible tile list.</p>
+<ol>
+<li><b>Cull</b> (compute, one workgroup per visible tile): face-direction and frustum tests per cluster, then occlusion. Survivors are appended to one of four lists (base and foliage, phase 1 and phase 2), with counts in <code>DrawIndexedIndirect</code> arguments.</li>
+<li><b>Geometry</b>: indirect instanced draws, 64 quads per instance, into an R32Uint visibility buffer (cluster and quad id) and reverse-Z depth. Foliage uses its own pipeline with a depth bias.</li>
+<li><b>Hi-Z and phase 2</b> (with occlusion): min-depth pyramid from the phase-1 depth, a second cull over everything, and a draw of the clusters that became visible this frame.</li>
+<li><b>Ray-traced lighting</b> (compute, half resolution): sun visibility and AO into one of two RGBA32F targets, with the sample's plane key and sample counts, blended into last frame's reprojected result (the other target).</li>
+<li><b>Shade</b> (full screen): decodes each pixel's quad and its exact position on the quad's plane, evaluates the voxel material and three.js-equivalent physical lighting, and gathers ray-traced light 3 x 3 from samples on the same plane. Alpha carries the pixel's depth-blur radius.</li>
+<li><b>Bloom</b>: v2's mip-chain blur (8 levels from half resolution).</li>
+<li><b>Composite</b>: depth blur, bloom, PBR Neutral tonemap, sRGB, saturation, contrast, vignette.</li>
+<li><b>SMAA</b>: edges, blending weights, blend into the canvas (v2's preset).</li>
+</ol>
+<p>Sources: <code>web/render-v3/</code> (Rust crate and WGSL), <code>web/src/v3/</code> (TypeScript glue), and the build step <code>web/tools/build-wasm.mjs</code>.</p>
+
+<h2 id="occlusion">M2: two-phase Hi-Z occlusion</h2>
+<p>Each cluster slot has one visibility bit per frame parity. Phase 1 draws clusters that were visible last frame and pass the frustum test. The pyramid is built from that depth: R32Float, level 0 at half resolution and padded to a power of two, because WebGPU caps the mip count. Phase 2 tests every cluster's projected box against the pyramid, at the level where it covers at most a few texels. Visible clusters set this frame's bit, and those phase 1 missed are drawn. Because nothing waits on the CPU, disocclusion holes cannot appear while moving.</p>
+<ul>
+<li>Static frames are lossless: street level is pixel-identical with occlusion on or off, and Civic Center reaches PSNR 74.6 (the only difference is the water animation time).</li>
+<li>Motion is lossless too. Rotating the camera 90 and 180 degrees about Civic Center and rendering exactly one frame matches occlusion-off at the same pose: PSNR 67.9 and 63.4, with at most 0.01% of channels off by more than 8. On that first frame phase 2 draws 5300-7400 clusters, for 1.7-2.4 ms extra.</li>
+<li>Street level: 15266 of the 22193 clusters that pass the frustum test are occluded, and geometry drops from 6.82 ms to 2.49 ms.</li>
+<li>Overview: almost nothing is occluded (33 clusters), and the pyramid and second pass cost 0.33 ms. That is the price of keeping it on everywhere.</li>
+</ul>
+
+<h2 id="rt">M3: ray-traced sun shadows and AO</h2>
+<p>The streamer already keeps every resident tile's voxel columns for CPU queries: run-length runs per column, as used by <code>World</code>. v3 mirrors them into four GPU word arenas (<code>web/src/v3/occupancy.ts</code>):</p>
+<ul>
+<li>Column offsets and runs, uploaded once per tile when its data arrives. Their ranges are freed on eviction.</li>
+<li>A 16 x 16 grid of block maxima per tile: the tallest top per 8 x 8 columns.</li>
+<li>A directory with one entry per 128 m cell, pointing at the finest loaded tile that covers the cell (the same rule as the CPU queries), plus the 1 m foliage layer where it is loaded. Foliage columns are kept only in v3 mode.</li>
+</ul>
+<p>The directory is rebuilt when the resident data changes. Arenas grow by doubling within the device's storage-binding limit. If they would exceed it, tracing is switched off for the session with a console warning instead of failing silently.</p>
+<p>A ray walks cells, then blocks, then columns. Rising rays skip a whole cell or block once they are above its tallest top. Below that, an incremental 2D DDA steps columns and tests the height interval the ray spans in each column against that column's runs. Each half-resolution texel traces one full-resolution pixel of its 2 x 2 block:</p>
+<ul>
+<li>one sun ray, jittered over a 0.6 degree disc so the 3 x 3 gather gives soft edges;</li>
+<li>one cosine-weighted AO ray of 6 m, with a quadratic distance falloff at 0.6 strength.</li>
+</ul>
+<p>Three rules handle the edge cases:</p>
+<ul>
+<li>Pixels on coarser tiles start their rays half a voxel off the face, because the finer loaded data may disagree with the coarse surface.</li>
+<li>No sun ray is traced when the sun is below the horizon or faded out.</li>
+<li>A ray that runs out of its step budget counts as blocked rather than lit, so grazing sun cannot leak light.</li>
+</ul>
+<h3>Making it affordable (Civic Center, 13:00, lighting pass)</h3>
+<div class="table"><table>
+<tr><th>Step</th><th class="n">ms</th></tr>
+<tr><td>First version: full resolution, 2 AO rays, column stepping with per-step divisions</td><td class="n">51.71</td></tr>
+<tr><td>Half resolution, plane-aware 3 x 3 gather in shading</td><td class="n">13.57</td></tr>
+<tr><td>Incremental column DDA within blocks; cell entry cached across steps</td><td class="n">10.68</td></tr>
+<tr><td>One AO ray (the gather averages nine)</td><td class="n good">8.19</td></tr>
+</table></div>
+<p>The pass itself (decode, store) costs 0.46 ms. The rest is ray stepping, which is bound by memory latency: AO rays of only 2 m already cost 3 ms. Shadows and AO are about half each.</p>
+<p>The first version kept tracing the sun after it had set. At 17:00 it took 23-31 ms on downward rays that could never escape, and it also showed heavy speckle. Skipping dead sun rays and softening AO brought that to 2.4-3.0 ms.</p>
+<h3>Fidelity</h3>
+<p>Shadow directions and lengths match v2's shadow map at 13:00 and 16:00. v3 adds contact shadows that v2's shadow map cannot resolve: trees on lawns, terrace steps, street furniture. Two identical runs reproduce exactly (PSNR 84.7).</p>
+<p>SSIM against v2 screenshots, with v2's full post chain and then with v2's depth of field off (<code>?tilt=0</code>):</p>
+<div class="table"><table>
+<tr><th>View</th><th class="n">v2 full post</th><th class="n">v2 with DOF off</th></tr>
+<tr><td>Overview</td><td class="n">0.82</td><td class="n">0.86</td></tr>
+<tr><td>Civic Center</td><td class="n">0.74</td><td class="n">0.78</td></tr>
+<tr><td>Bunker Hill</td><td class="n">0.72</td><td class="n">0.81</td></tr>
+<tr><td>Street level</td><td class="n">0.92</td><td class="n">0.93</td></tr>
+</table></div>
+<p>Turning DOF off closes only part of the gap. The mean absolute error stays at 10-15 levels, so the rest has three likely sources: a global tone difference, bloom, and the different shadow and AO methods. SSIM against v2 is therefore a similarity score, not a fidelity score. Fidelity should be measured against a supersampled reference once M4 lands, as in the v2 study.</p>
+<div class="note">Known limits:
+<ul>
+<li>A low sun was expensive: at 16:00, lighting cost 15.6 ms at Civic Center. See <a href="#lowsun">Low-sun cost</a> for the profile and the fix (8.8 ms).</li>
+<li>With 9 AO samples per pixel, facades looked mottled in ambient-only light (dusk), and the noise was fixed to screen pixels. M4's accumulation removes the noise at rest; at the 17:00 Civic Center view the measured difference is small (see M4).</li>
+<li>Rays see only resident tiles, so casters outside the loaded set cast nothing.</li>
+</ul></div>
+
+<h2 id="post">M4: post chain and temporal accumulation</h2>
+<p>v3 now renders v2's look and keeps its ray-traced light across frames (<code>render-v3/src/post.rs</code>, <code>shaders/bloom.wgsl</code>, <code>composite.wgsl</code>, <code>smaa.wgsl</code>, <code>rt.wgsl</code>).</p>
+<h3>Post chain</h3>
+<ul>
+<li><b>Bloom</b>: postprocessing's mip-chain bloom with v2's settings (threshold 0.92, smoothing 0.15, 8 levels from half resolution, radius 0.55, screen blend). Its intensity follows the daylight (0.18 by day, 0.95 at night) through the same <code>BloomEffect</code> object v2 uses.</li>
+<li><b>Depth blur</b>: v2's 24-tap disc gather, with the same focus, strength and radius, read from v2's post chain each frame. The shade pass writes each pixel's blur radius into HDR alpha, so each tap is one fetch. The first version read colour, bloom and depth per tap and cost 3.9-7.8 ms; this one costs 1.0-2.2 ms. v2 blooms before blurring and v3 after; bloom is smooth enough that the order does not show.</li>
+<li><b>SMAA</b>: v2's preset (colour edges at 0.1, 8 search steps, no diagonal or corner detection), ported from postprocessing's shaders. It runs on the tone-mapped image, with postprocessing's own area and search textures decoded in JavaScript.</li>
+</ul>
+<p>SSIM against v2 screenshots, both with the full post chain (13:00):</p>
+<div class="table"><table>
+<tr><th>View</th><th class="n">M3 (v3 without bloom, DOF, AA)</th><th class="n">M4</th><th class="n">M4 PSNR</th></tr>
+<tr><td>Overview</td><td class="n">0.82</td><td class="n good">0.86</td><td class="n">22.4</td></tr>
+<tr><td>Civic Center</td><td class="n">0.74</td><td class="n good">0.80</td><td class="n">21.6</td></tr>
+<tr><td>Bunker Hill</td><td class="n">0.72</td><td class="n good">0.86*</td><td class="n">23.5*</td></tr>
+<tr><td>Street level</td><td class="n">0.92</td><td class="n good">0.93</td><td class="n">24.8</td></tr>
+</table></div>
+<p>* Bunker Hill was measured before the fixed 2 x 2 pick (see below); the other views after it, which moved them by at most 0.01 SSIM. The frame times in this report were also taken before that fix. The pick does not change the work, and a repeat RTX 4080 run after it agreed within 0.2 ms.</p>
+<p>The remaining difference is mostly lighting: ray-traced shadows and AO against v2's shadow map and SSAO. Raw: <a href="measurements/render-v3/fidelity-m4b.json">fidelity-m4b.json</a>, <a href="measurements/render-v3/fidelity-m4.json">fidelity-m4.json</a> (before the fix).</p>
+<h3>Temporal accumulation</h3>
+<p>Each frame draws new random rays and blends them into last frame's result. The traced pixel of each 2 x 2 block stays fixed: picking a new one each frame made blocks that straddle two planes switch planes and restart their history, so edges and foliage shimmered (consecutive still frames differed by 31 dB at Civic Center; with the fixed pick, 54 dB). The history is the other of two light targets. Each texel moves by the screen motion of its sample's world point and is fetched bilinearly from the four nearest history texels, skipping those on other planes. Moving the texel rather than the sample keeps a still view on exactly its own texels; resampling every frame would slowly blur the history. The blend weight is 1/n with n capped at 32 samples per texel, kept separately for sun and AO. The sun's history restarts when the sun has moved by 0.1 degrees. When the traced scene changes (tiles streamed in or out), both histories drop to 4 samples, and they stay at 4 or fewer while the camera moves: in motion the history is resampled every frame, and a long history keeps that blur. After the view settles, the app keeps rendering 34 frames instead of 8, so the light converges. Checked with water excluded (visible water keeps both renderers drawing every frame, as before): a camera nudge renders exactly 34 frames and stops, and the frozen frame matches one re-converged after 60 more frames to 37-39 dB, the noise floor of a 32-sample running mean.</p>
+<p>Checks (<code>tools/probe-accum.mjs</code>):</p>
+<ul>
+<li><b>Convergence.</b> On a still view, against a 62-sample reference (<code>v3hist=62</code>): the default 32-sample history reaches PSNR 41.9 / 39.2 / 42.9 dB at overview / Civic Center / street level, against 30.3 / 27.5 / 31.9 dB for one sample per pixel without accumulation. Two page loads of the reference agree to 54-58 dB, so the gap to 32 samples is residual noise of the running mean, not run-to-run variation. Mean brightness of the 32-sample image is within 0.3 of 255 of the reference. This does not measure bias: both images are accumulated, so a bias of the accumulation itself would cancel. Raw: <a href="measurements/render-v3/accum-convergence.json">accum-convergence.json</a>.</li>
+<li><b>Ghosting and motion</b> (<code>tools/probe-motion.mjs</code>). Converge, then jump: orbit the camera 20 degrees around the target, and capture frames 1, 8 and 32. Separately, orbit 0.5 degrees per frame for 30 frames and capture the last. Each capture is compared with a converged 62-sample reference at the same pose. Results for Civic Center at 13:00, and Civic Center / street level at 16:00, with the final M4 settings (the low-sun changes below included). Street level at 13:00 is left out: its deterministic no-accumulation frames varied by 4 dB within one page, so tiles were still arriving during that run.
+<div class="table"><table>
+<tr><th>Configuration</th><th class="n">Still</th><th class="n">Jump, frame 1</th><th class="n">Frame 8</th><th class="n">Frame 32</th><th class="n">Moving</th></tr>
+<tr><td>Accumulation, motion cap 4 (default)</td><td class="n">48.7 | 45.9 / 49.8</td><td class="n">26.3 | 30.7 / 30.9</td><td class="n">29.0 | 33.7 / 35.4</td><td class="n">33.7 | 37.8 / 40.7</td><td class="n">28.5 | 33.2 / 34.1</td></tr>
+<tr><td>Without the motion cap</td><td class="n">48.8 | 45.6 / 49.8</td><td class="n">25.9 | 30.5 / 30.3</td><td class="n">27.4 | 32.6 / 32.8</td><td class="n">30.5 | 36.1 / 37.2</td><td class="n">27.7 | 32.2 / 33.7</td></tr>
+<tr><td>No accumulation</td><td class="n">27.5 | 31.1 / 29.7</td><td class="n">26.7 | 29.5 / 32.9</td><td class="n">26.7 | 29.5 / 32.9</td><td class="n">26.7 | 29.5 / 32.9</td><td class="n">29.1 | 31.6 / 34.0</td></tr>
+</table></div>
+No stale silhouettes or shadows remain after a jump. Frame 1 is within about 2 dB of no accumulation, either side; its error sits on edges and distant facades, which points to bilinear resampling of the history, not ghosting. From frame 8 on, accumulation is ahead. In sustained motion it is roughly neutral (-0.6 to +1.6 dB); its gain is at rest (+16 to +20 dB). The motion cap is worth 0.4-3.5 dB after a jump and in motion. Raw: <a href="measurements/render-v3/lowsun/motion-13.json">lowsun/motion-13.json</a>, <a href="measurements/render-v3/lowsun/motion-16.json">motion-16.json</a>.</li>
+<li><b>A bug in the first motion-cap measurements.</b> The check for camera motion kept the last camera matrix in a Float32Array. At camera positions in the thousands of metres, float32 rounding alone exceeds the 1e-5 threshold, so every frame counted as moving and the history was capped at 4 samples even at rest. The jump and motion figures first written here, and an earlier <code>probe-accum</code> report, were taken with that bug and have been replaced; the convergence figures above predate the motion cap and are unaffected.</li>
+
+<li><b>Dusk.</b> At 17:00 over Civic Center, accumulation lowers high-frequency energy by only 3-5%, mostly facade texture. The M3 dusk mottling is not visibly different at this view, so the fix is not demonstrated.</li>
+<li><b>Cost.</b> Reprojection adds 0.2-0.3 ms to the lighting pass (2.40 / 8.36 / 6.25 ms without, 2.60 / 8.69 / 6.49 ms with).</li>
+</ul>
+<h3>A NaN in the ray walk</h3>
+<p>The first bloom runs turned the whole frame black. A ray with no horizontal motion along one axis set its next column crossing to (boundary - origin) x 1e30, which is about -1e33 when the boundary lies behind the origin. The DDA then stepped to a negative distance, and the AO falloff overflowed to infinity, which made the shaded colour NaN. In M3 this blackened about a dozen pixels per frame. Accumulation copied it along the plane, and bloom spread it over the whole image. The crossing is now infinite on axes the ray does not move along, and traced distances and AO are clamped. Pixels seen almost exactly edge-on, whose reconstructed position is not finite, get no rays and no plane. The bloom input also drops non-finite pixels, so one bad pixel cannot blank the frame again. On this backend only the comparison test <code>abs(x) &lt; 1e30</code> catches NaN reliably; a bit-pattern test missed it.</p>
+
+<h2 id="lowsun">Low-sun cost</h2>
+<p>At 16:00 the ray-traced lighting cost 15.6 ms at Civic Center, twice the 13:00 cost, with fewer sun rays. Three changes bring it to 8.8 ms, with no change in what any ray hits (<code>rt.wgsl</code>, <code>occupancy.ts</code>).</p>
+<h3>Where the time went</h3>
+<p><code>?v3rtstats=1</code> counts walk steps per sun ray (<code>tools/probe-rt.mjs</code>). At 16:00 Civic Center, the average sun ray takes about 30 steps: 3 cell skips, 12 block skips, 14.5 column steps. That average hides a long tail: 37% of sun rays take more than 32 steps, and those rays do 70% of all steps. Since a GPU wave runs as long as its slowest lane, the tail sets the cost. And 95-98% of all column steps find the ray passing above that column's top. The walk drops to columns because one tall column sits somewhere in the 8 x 8 block, then reads each column's run list only to learn that the ray clears it.</p>
+<h3>Changes</h3>
+<div class="table"><table>
+<tr><th>Step</th><th class="n">Civic 13:00</th><th class="n">Civic 16:00</th><th class="n">Street 13:00</th><th class="n">Street 16:00</th></tr>
+<tr><td>M4 (sun rays only)</td><td class="n">6.26</td><td class="n">13.21</td><td class="n">4.54</td><td class="n">7.62</td></tr>
+<tr><td>+ mid-level grid (32 x 32 columns per square)</td><td class="n">6.16</td><td class="n">12.67</td><td class="n">4.09</td><td class="n">6.20</td></tr>
+<tr><td>+ column tops packed beside the run offsets</td><td class="n">5.66</td><td class="n">11.52</td><td class="n">3.80</td><td class="n">5.80</td></tr>
+<tr><td>+ sun traced by alternate workgroups on alternate frames</td><td class="n good">3.29</td><td class="n good">6.27</td><td class="n good">2.25</td><td class="n good">3.29</td></tr>
+</table></div>
+<ul>
+<li><b>Mid-level grid.</b> Each tile's block maxima gain a 4 x 4 grid of maxima over 32 x 32 columns. A rising ray above one skips it in one step instead of four block steps. It is used only by long rays: the 6 m AO rays stay within a block or two, and the extra load made them 10% slower.</li>
+<li><b>Column tops.</b> The column table stores a 32-bit run offset per column; offsets need under 20 bits. The column's top height, in voxels, now sits in the upper 12 bits. A column step that passes above it returns before the dependent read into the run list. This takes no extra memory.</li>
+<li><b>Interleaved sun.</b> With accumulation, alternate 8 x 8 workgroups trace the sun on alternate frames. The others keep their reprojected sun history, unless they have none (just-uncovered surfaces, or the sun just moved). It has to be whole workgroups: a per-texel checkerboard halves the rays but saves only 10%, because every wave still has a slow lane. Each texel gets a new sun sample every other frame, so after the view settles the app renders 66 frames instead of 34. <code>&amp;v3sunil=0</code> turns it off.</li>
+<li><b>Rejected: 4 x 4-column blocks.</b> These halve the column steps, but the extra block iterations cost more (11.5 to 13.2 ms at 16:00 Civic Center). Each loop iteration's overhead matters more than its memory reads.</li>
+</ul>
+<p>The walk changes are exact. With accumulation off (deterministic), street level is pixel-identical to before. The overview and Civic Center differ only along the river (water animation time). Interleaving the sun costs about 0.5 dB in motion and after jumps (<code>probe-motion</code>, every-frame sun against interleaved at 16:00: frame 1 31.0 / 31.6 against 30.7 / 30.9, moving 33.4 / 34.7 against 33.2 / 34.1); converged still images are unchanged. Raw: <a href="measurements/render-v3/lowsun/rt-steps.json">lowsun/rt-steps.json</a>.</p>
+<h3>Whole frame after the changes (UHD 770)</h3>
+<div class="table"><table>
+<tr><th>View, hour</th><th class="n">v2 full</th><th class="n">v3 M4</th><th class="n">v3 now</th><th class="n">v3 lighting M4 / now</th><th class="n">Speed-up over v2</th></tr>
+<tr><td>Overview, 13:00</td><td class="n">33.3</td><td class="n">18.1</td><td class="n good">17.6</td><td class="n">2.6 / 2.0</td><td class="n">1.89x</td></tr>
+<tr><td>Civic Center, 13:00</td><td class="n">37.8</td><td class="n">26.0</td><td class="n good">23.1</td><td class="n">8.7 / 5.8</td><td class="n">1.64x</td></tr>
+<tr><td>Bunker Hill, 13:00</td><td class="n">45.5</td><td class="n">28.5</td><td class="n good">25.0</td><td class="n">8.9 / 5.5</td><td class="n">1.82x</td></tr>
+<tr><td>Street level, 13:00</td><td class="n">41.3</td><td class="n">22.1</td><td class="n good">19.9</td><td class="n">6.5 / 4.3</td><td class="n">2.07x</td></tr>
+<tr><td>Civic Center, 16:00</td><td class="n">37.6</td><td class="n">33.1</td><td class="n good">26.0</td><td class="n">15.6 / 8.8</td><td class="n">1.45x</td></tr>
+<tr><td>Street level, 16:00</td><td class="n">41.3</td><td class="n">25.0</td><td class="n good">20.7</td><td class="n">9.6 / 5.3</td><td class="n">1.99x</td></tr>
+<tr><td>Civic Center, 17:00</td><td class="n">37.8</td><td class="n">20.7</td><td class="n good">20.7</td><td class="n">3.4 / 3.4</td><td class="n">1.82x</td></tr>
+<tr><td>Civic Center, 22:00</td><td class="n">37.8</td><td class="n">24.6</td><td class="n good">22.4</td><td class="n">7.6 / 5.4</td><td class="n">1.69x</td></tr>
+</table></div>
+<p>At 17:00 the sun has faded and only AO is traced, so nothing changes. At 22:00 the moon is traced like the sun. Raw: <a href="measurements/render-v3/lowsun/">lowsun/bench-13/16/17/22.json</a>.</p>
+
+<h2 id="impostors">M5: far-field impostors (measured, not built)</h2>
+<p>An impostor replaces a distant tile's geometry with an image of it captured earlier. It saves time only if the image stays valid for several frames, so the question is how fast distant tiles go stale when the camera moves. Both checks below come before any implementation; the answer is that they go stale within a single frame.</p>
+<h3>Upper bound</h3>
+<p><code>?v3far=D</code> leaves out every tile farther than D metres (horizontal distance from the camera to the tile's footprint), as if impostors were free. Scene GPU time on the UHD 770 at 13:00:</p>
+<div class="table"><table>
+<tr><th>View</th><th class="n">All tiles</th><th class="n">Beyond 1600 m dropped</th><th class="n">Beyond 800 m dropped</th><th class="n">Geometry saved at 800 m</th></tr>
+<tr><td>Civic Center</td><td class="n">19.94</td><td class="n">19.60</td><td class="n">10.65</td><td class="n">3.53</td></tr>
+<tr><td>Bunker Hill</td><td class="n">22.20</td><td class="n">15.55</td><td class="n">5.69</td><td class="n">6.40</td></tr>
+<tr><td>Street level</td><td class="n">15.24</td><td class="n">14.63</td><td class="n">13.21</td><td class="n">1.37</td></tr>
+</table></div>
+<p>The overview camera is about 3.9 km up and 6.6 km from its target, so every threshold empties its view; its whole scene is far field. Only the geometry column bounds an impostor that keeps shading exact (one that stores quad ids and depth, so lighting is still computed per pixel). The rest of the drop came from far pixels turning into sky, and an impostor still has to light and shade those pixels. Raw: <a href="measurements/render-v3/m5/">m5/bound-*.json</a>.</p>
+<h3>How fast impostors go stale</h3>
+<p>An impostor captured from one camera position is off by about <i>t</i> x <i>f</i> x (1/<i>d</i><sub>near</sub> - 1/<i>d</i><sub>far</sub>) pixels after the camera moves <i>t</i> metres sideways. Here <i>f</i> is the focal length in pixels and <i>d</i> the tile's nearest and farthest view depth. The bench cameras have a 28 degree field of view, so <i>f</i> is about 2005 px at 1000 px height. Tiles past 800 m are mostly 128 m tiles of 1 m voxels (260 of 292 at Civic Center), and each is nearly as deep as it is far. Measured from every such tile's box in the four bench views:</p>
+<div class="table"><table>
+<tr><th>View</th><th class="n">Tiles beyond 800 m</th><th class="n">Error per metre of travel (median / best tile)</th><th class="n">Camera travel per frame, 0.5 degree orbit</th><th class="n">Frames until 0.5 px error (median / best tile)</th></tr>
+<tr><td>Overview</td><td class="n">70 of 70</td><td class="n">0.03 / 0.02 px</td><td class="n">57.6 m</td><td class="n">0.30 / 0.53</td></tr>
+<tr><td>Civic Center</td><td class="n">292 of 440</td><td class="n">0.21 / 0.08 px</td><td class="n">7.9 m</td><td class="n">0.31 / 0.77</td></tr>
+<tr><td>Bunker Hill</td><td class="n">341 of 466</td><td class="n">0.13 / 0.05 px</td><td class="n">9.6 m</td><td class="n">0.39 / 0.97</td></tr>
+<tr><td>Street level</td><td class="n">228 of 355</td><td class="n">0.19 / 0.08 px</td><td class="n">8.3 m</td><td class="n">0.31 / 0.75</td></tr>
+</table></div>
+<p>A 0.5 degree-per-frame orbit is a slow drag: with the app's rotate speed of 0.3, one pixel of drag turns the camera 0.11 degrees, so this is 5 px per frame. Even then, every far impostor passes 0.5 px of error within one frame. A 1 px budget still allows less than two frames for the best tile. Panning and zooming also move the camera; they were not measured separately. So during any camera motion, essentially every impostor would have to be re-rendered every frame: the full far-field geometry cost plus the impostor pass. Impostors only stay valid while the camera is still, and in that case reusing the whole frame's visibility buffer is simpler and exact.</p>
+<p>Variants that avoid parallax error do not fit either:</p>
+<ul>
+<li><b>Depth (relief or octahedral) impostors.</b> A 128 m tile at 800 m covers about 320 px. At that size, 8 x 8 view directions take about 2560<sup>2</sup> texels per tile, and with roughly 300 far tiles that is gigabytes.</li>
+<li><b>Ray-tracing the far field through the voxel columns M3 already uploads.</b> This has no parallax error at all. But M3's half-resolution pass costs 8 ms for one sun and one AO ray per texel. Primary rays at full resolution over 800-3000 m would cost more than the 3.5-6.4 ms of geometry they replace.</li>
+</ul>
+<p>This repeats the v2 study's finding from a different angle: every view has close parallax across the skyline. What does pay for the far field is fewer quads: v2's depth-blur LOD and a coarser LOD at height, which the v2 study measured. Raw: <a href="measurements/render-v3/m5/parallax.json">m5/parallax.json</a> (per-tile depths and error rates).</p>
+
+<h2 id="small">Small triangles and compute rasterization (experiment)</h2>
+<p>Distant geometry is about one quad per pixel: the overview draws 1.0M quads (all from 4 m tiles) for 1.6M pixels, and Bunker Hill draws 1.44M. That is by design, since the LOD splits a tile once its voxels project above 2 px. In a visibility buffer, tiny triangles cost only triangle setup and the id write, not material shading. Geometry is 4.7-6.8 ms of the frame. <code>?v3drop=2,4,8</code> leaves those tile levels out of the draw, to measure each level's cost (the 2 m tiles at Bunker Hill: 2.1 ms).</p>
+<p><code>?v3swr=1</code> (with <code>&amp;v3swrpx=N</code>, default 32) sends base clusters at most N pixels across to a compute rasterizer instead of the hardware:</p>
+<ul>
+<li>One workgroup per cluster and one thread per quad, which covers pixel centres inside the projected rectangle at the plane's depth.</li>
+<li>WebGPU has no 64-bit atomics, so it takes two passes (<code>atomicMax</code> of depth, then the id where that depth won), followed by a full-screen merge into the visibility buffer under the hardware depth test.</li>
+</ul>
+<p>The output matches hardware rasterization (PSNR 49-69, at most 0.03% of channels off by more than 8, at edges where coverage rules differ). On the UHD 770 it is slower at every threshold. Overview scene time, with lighting off: 9.04 ms with hardware only; 9.83 / 10.16 / 11.86 ms with compute raster at 16 / 32 / 64 px. A quad costs about 1.5x as much in compute as in hardware, plus about 0.45 ms of fixed cost (clear, two merges). This GPU rasterizes about 425M triangles/s, and the two-pass resolve doubles the compute work. Raw: <a href="measurements/render-v3/swr-sweep.json">swr-sweep.json</a>.</p>
+<p>On the RTX 4080 it also loses, relatively by more. Overview scene time with lighting off: 1.02 ms hardware only, against 1.60 / 1.82 / 2.12 ms at 16 / 32 / 64 px.</p>
+<p>It stays opt-in for one more test: tile-based GPUs (Apple, mobile) pay a per-triangle binning cost that this measurement does not capture. The cheaper levers on this GPU are a coarser LOD threshold and merging distant quads by occupancy rather than colour.</p>
+
+<h2 id="use">Using it</h2>
+<ul>
+<li><code>?renderer=v3</code> turns v3 on. Without WebGPU it falls back to v2 with a console warning.</li>
+<li><code>&amp;v3occ=0</code>, <code>&amp;v3shadows=0</code> and <code>&amp;v3ao=0</code> turn off occlusion, ray-traced shadows and AO.</li>
+<li><code>&amp;v3sunil=0</code> traces the sun every frame instead of interleaved; <code>&amp;v3movecap=N</code> sets the history kept while the camera moves (default 4). Diagnostics: <code>&amp;v3rtstats=1</code> counts ray-walk steps (read by <code>tools/probe-rt.mjs</code>), <code>&amp;v3rtmid=0</code> turns the mid-level grid off.</li>
+<li>Motion probe: <code>node tools/probe-motion.mjs out-dir [hour] [views]</code> (still, jump and sustained-motion PSNR per configuration, against a 62-sample reference).</li>
+<li><code>&amp;v3far=D</code> and <code>&amp;v3near=D</code> leave out tiles farther or nearer than D metres (horizontal distance; diagnostics for far-field bounds).</li>
+<li><code>&amp;v3aor=N</code> sets the AO radius in metres (default 6), and <code>&amp;v3debug=1</code> tints by cluster.</li>
+<li><code>&amp;v3bloom=0</code>, <code>&amp;v3dof=0</code> (or v2's <code>&amp;tilt=0</code>) and <code>&amp;v3aa=0</code> turn off bloom, the depth blur and SMAA. <code>&amp;v3accum=0</code> turns off accumulation of the ray-traced light, and <code>&amp;v3hist=N</code> sets its history length (default 32, at most 62).</li>
+<li>Accumulation probe: <code>node tools/probe-accum.mjs civic,street out-dir</code> (converge, orbit 20 degrees, capture frames 1-32 after the jump, with and without accumulation).</li>
+<li>Benchmark: <code>URL=http://localhost:5177/ node tools/bench-v3.mjs out.json</code>. Options: <code>VIEWS</code>, <code>HOUR</code>, <code>RENDERERS=v2,v3</code>, <code>V3QUERY</code>, <code>V2QUERY</code>, <code>SHOTS=dir</code>.</li>
+<li>Build: <code>npm run build</code> now runs <code>tools/build-wasm.mjs</code> first. It needs:
+<ul>
+<li>the Rust toolchain with the <code>wasm32-unknown-unknown</code> target;</li>
+<li><code>wasm-bindgen-cli</code> at the version pinned in <code>render-v3/Cargo.lock</code> (0.2.130).</li>
+</ul>
+Without them it keeps an existing <code>src/v3/pkg</code>. If there is none (a fresh clone), the build stops with instructions, because the TypeScript build imports the generated bindings. The output is about 400 KB of wasm (116 KB gzipped), loaded only with <code>?renderer=v3</code>.</li>
+</ul>
+
+<h2 id="next">Next steps</h2>
+<ol>
+<li>Accumulation in motion: a sharper history filter than bilinear (Catmull-Rom, or nearest with the plane key) so the history helps while the camera moves, not only at rest.</li>
+<li>Low-sun cost, continued: at 16:00 Civic Center lighting is still 8.8 ms. The remaining work is column steps where the ray passes above every column it tests; a finer grid did not pay on this GPU (see <a href="#lowsun">Low-sun cost</a>).</li>
+<li>Measure fidelity against a supersampled reference. Run <code>?bench=1</code> on the MacBook and a phone with WebGPU before any change to defaults.</li>
+<li>Smaller items:
+<ul>
+<li>stop the WebGL daylight PMREM work in v3 mode;</li>
+<li>drop the QuadPool CPU mirror when v3 owns the pool;</li>
+<li>decide whether to commit the built <code>src/v3/pkg</code>, so that machines without Rust can build.</li>
+</ul></li>
+</ol>

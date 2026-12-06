@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "node tools/build-wasm.mjs && tsc --noEmit && vite build",
+    "build:wasm": "node tools/build-wasm.mjs",
     "build:cf": "npm run build && node tools/cloudflare-output.mjs",
     "build:cf:no-cache": "npm run build && node tools/cloudflare-output.mjs --no-immutable-cache",
     "deploy:cf": "npm run build:cf && cf deploy --prebuilt",

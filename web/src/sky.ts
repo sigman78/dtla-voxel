@@ -126,6 +126,8 @@ export class Sky {
     } catch (error) { console.warn('Distant mountains unavailable', error); }
   }
 
+  // Renderer v3 reads the sky state into its own frame block.
+  get uniforms() { return this.u; }
   set north(value: number) { this.u.uNorth.value = value; }
   set eyeElevation(value: number) { this.u.uEye.value = value; }
 

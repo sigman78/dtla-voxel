@@ -6,7 +6,14 @@ import * as THREE from 'three';
 export const POOL_WIDTH_LOG2 = 11;
 export const POOL_WIDTH = 1 << POOL_WIDTH_LOG2;
 
+// Renderer v3 mirrors the pool into a GPU storage buffer (web/src/v3/v3.ts).
+export interface PoolSink {
+  grow(quads: number): void;
+  write(start: number, words: Uint32Array): void;
+}
+
 export class QuadPool {
+  sink: PoolSink | null = null;
   private rows: number;
   private data: Uint32Array;
   readonly texture: THREE.DataTexture;
@@ -71,6 +78,7 @@ export class QuadPool {
     if (records.byteOffset % 4) records = records.slice();
     const words = new Uint32Array(records.buffer, records.byteOffset, records.length >> 1);
     this.data.set(words, start * 4);
+    this.sink?.write(start, words);
     this.texture.needsUpdate = true;
     if (this.full) return;
     // Three applies update ranges per row; split ranges at row boundaries.
@@ -98,6 +106,7 @@ export class QuadPool {
     const old = POOL_WIDTH * this.rows, added = POOL_WIDTH * (rows - this.rows), last = this.free.at(-1);
     if (last && last[0] + last[1] === old) last[1] += added; else this.free.push([old, added]);
     this.rows = rows; this.data = data;
+    this.sink?.grow(this.capacity);
     // Keep the texture object (materials hold it); disposing forces fresh storage of the new size.
     this.texture.dispose();
     this.texture.clearUpdateRanges();

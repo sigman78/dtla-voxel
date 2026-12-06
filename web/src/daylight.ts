@@ -57,6 +57,8 @@ export class Daylight {
 
   // Both gates must be opened: the renderer skips the shadow pass while the scene is unchanged.
   invalidateShadow() { this.renderer.shadowMap.needsUpdate = this.sun.shadow.needsUpdate = true; }
+  // Renderer v3 has no shadow map: a pending three.js shadow update would otherwise keep the loop redrawing.
+  shadowRendered() { this.renderer.shadowMap.needsUpdate = this.sun.shadow.needsUpdate = false; }
   get direction() { return this.lightDir.clone(); }
   copyDirection(target: THREE.Vector3) { return target.copy(this.lightDir); }
   contextLost() {

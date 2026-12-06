@@ -23,6 +23,7 @@ import { POOL_WIDTH } from './v2/quadPool';
 import { FarField } from './v2/farField';
 import { VisibilityBuffer } from './v2/visibility';
 import { ClusterOcclusion } from './v2/occlusion';
+import type { V3 } from './v3/v3';
 import './style.css';
 
 declare global {
@@ -40,11 +41,14 @@ const renderer = makeRenderer();
 // Renderer v2 (meshlets + visibility-buffer shading) is the default; ?renderer=v1 keeps the previous renderer.
 // The mobile profile stays on v1 until v2 is measured on phone GPUs (?renderer=v2 opts in), and so does
 // any GPU whose texture size cannot hold the quad pool at 1.5x the resident geometry budget.
-const meshlets = chooseRenderer() === 'v2'
+// Renderer v3 (?renderer=v3, WebGPU; opt-in) reuses v2's meshlet data and falls back to v2 when WebGPU is unavailable.
+const rendererChoice = chooseRenderer();
+const meshlets = rendererChoice !== 'v1'
   ? new Meshlets({ maxRows: renderer.capabilities.maxTextureSize, keepRecords: qs.has('bench') }) : null;
 function chooseRenderer() {
   const requested = qs.get('renderer');
   if (requested === 'v1') return 'v1';
+  if (requested === 'v3') return 'v3';
   if (!requested && performanceProfile.name === 'mobile') return 'v1';
   const poolQuads = renderer.capabilities.maxTextureSize * POOL_WIDTH, needed = 1.5 * performanceProfile.streaming.residentBytes / 16;
   if (poolQuads < needed) { console.warn(`renderer v2 needs ${Math.ceil(needed / POOL_WIDTH)} texture rows; using v1`); return 'v1'; }
@@ -56,6 +60,8 @@ const controls = makeControls();
 const post = makePost(renderer, scene, camera);
 let farField: FarField | null = null;
 let visibility: VisibilityBuffer | null = null;
+let v3: V3 | null = null;
+let v3Meta: Meta | null = null;
 // Zero-index draw: Three uploads attributes while preparing the render list, but draws no pixels.
 // This spreads hidden replacement uploads across frames before an atomic LOD switch.
 const uploadScene = new THREE.Scene();
@@ -171,6 +177,7 @@ function onResize() {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
   post.composer.setSize(innerWidth, innerHeight);
+  v3?.resize(renderer.domElement.width, renderer.domElement.height);
   barRect = null;
 }
 
@@ -277,12 +284,44 @@ async function boot() {
   const meta = await fetchJson<Meta>(dataUrl('meta.json'));
   setDataAssets(meta.assets);
   uniforms = makeUniforms(meta);
+  if (rendererChoice === 'v3' && meshlets) {
+    const { V3 } = await import('./v3/v3');
+    v3 = await V3.create($('#app'), renderer.domElement.width, renderer.domElement.height);
+    if (v3) {
+      v3Meta = meta;
+      v3.attach(meshlets);
+      v3.setScene(meta, uniforms);
+      v3.options.debugClusters = qs.get('v3debug') === '1';
+      // Two-phase occlusion and ray-traced sun shadows and AO are on unless ?v3occ=0, ?v3shadows=0, ?v3ao=0.
+      v3.options.occlusion = qs.get('v3occ') !== '0';
+      v3.options.shadows = qs.get('v3shadows') !== '0';
+      v3.options.ao = qs.get('v3ao') !== '0';
+      if (qs.has('v3aor')) v3.options.aoRadius = +qs.get('v3aor')!;
+      for (const s of (qs.get('v3drop') ?? '').split(',')) if (+s > 0) v3.dropLevels.add(+s);
+      if (+(qs.get('v3far') ?? 0) > 0) v3.dropBeyond = +qs.get('v3far')!;
+      if (qs.get('v3rtstats') === '1') v3.options.rtStats = true;
+      if (qs.get('v3rtmid') === '0') v3.options.rtNoMid = true;
+      if (qs.get('v3sunil') === '0') v3.options.sunInterleave = false;
+      if (qs.get('v3movecap')) v3.moveCap = Math.max(0, Math.min(62, +qs.get('v3movecap')!));
+      if (+(qs.get('v3near') ?? 0) > 0) v3.dropWithin = +qs.get('v3near')!;
+      v3.options.swr = qs.get('v3swr') === '1';
+      if (qs.has('v3swrpx')) v3.options.swrExtent = +qs.get('v3swrpx')!;
+      // The v2 post chain (bloom, depth blur, SMAA) and accumulation of the traced light: on unless
+      // ?v3bloom=0, ?v3dof=0 (or ?tilt=0), ?v3aa=0, ?v3accum=0.
+      v3.options.bloom = qs.get('v3bloom') !== '0';
+      v3.options.dof = qs.get('v3dof') !== '0';
+      v3.options.smaa = qs.get('v3aa') !== '0';
+      v3.options.accumulate = qs.get('v3accum') !== '0';
+      if (qs.has('v3hist')) v3.history = Math.max(1, Math.min(62, +qs.get('v3hist')! || 32));
+    }
+  }
   const packed = meshlets ? 'pool' as const : qs.get('geometry') !== 'expanded';
   if (meshlets) uniforms.uQuadPool = meshlets.pool.uniform;
   streamer = new TileStreamer(meta, makeVoxelMaterial(uniforms, packed, undefined, performanceProfile), scene, packed !== false, performanceProfile.streaming, meshlets);
+  v3?.attachStreamer(streamer, meta);
   // Diagnostic comparisons: 1 uses visible detail; 2/4/8 cap distant casters.
   shadowTiles = new ShadowTiles(streamer, meta, renderer, scene, performanceProfile.shadows.minimumLevel, performanceProfile.shadows);
-  if (meshlets) {
+  if (meshlets && !v3) {
     const sun = scene.children.find((o): o is THREE.DirectionalLight => o instanceof THREE.DirectionalLight)!;
     shadowTiles.beforeShadow = (proxies) => meshlets.cullLight(proxies, sun);
     farField = new FarField(scene, camera, streamer.group, () => camera.position.distanceTo(controls.target));
@@ -312,6 +351,7 @@ async function boot() {
   daylight.bloom = post.bloom;
   elevationBase = meta.base;
   await daylight.sky.loadHorizon(qs.get('mountains') !== '0');
+  v3?.setRidge(daylight);
   daylight.theta = trueNorthRotation(meta.theta_deg || 0, meta.center, meta.crs);
 
   const overview = frameAll(meta), reach = new THREE.Vector3(...overview.pos).distanceTo(new THREE.Vector3(...overview.target));
@@ -361,7 +401,7 @@ renderer.setAnimationLoop((now) => {
   nav.update(dt);
   controls.update(); nav.clamp(); keepInside();
   if (city?.complete) document.body.classList.remove('loading');
-  streamer?.flush(performanceProfile.streaming.uploadBytesPerFrame,prepareTile);
+  streamer?.flush(performanceProfile.streaming.uploadBytesPerFrame,v3 ? undefined : prepareTile);
   streamer?.update(camera);
   camera.updateMatrixWorld();
   const visibility = city?.visibilityVersion ?? 0;
@@ -373,7 +413,7 @@ renderer.setAnimationLoop((now) => {
     if (streamer?.group.visible) for (const node of streamer.nodes.values()) {
       if (node.waterBounds && node.mesh?.visible && animationFrustum.intersectsBox(node.waterBounds)) { animatedWater = true; break; }
     }
-    settleFrames = 8;
+    settleFrames = v3?.settleFrames ?? 8;
   }
   // Nighttime beacons remain continuous. Water bounds conservatively enclose emitted faces.
   const rendered = continuous || changed || !city?.complete || animatedWater || daylight.night > 0.001 || settleFrames > 0 || daylight.shadowDirty;
@@ -387,7 +427,11 @@ renderer.setAnimationLoop((now) => {
     daylight.sky.eyeElevation = camera.position.y + elevationBase;
     daylight.fitShadow(controls.target, camera, viewDist, map);
     if (city) obstructionLights?.update((now - t0) / 1000, daylight.night, renderer.getPixelRatio(), city.gate, city.levelAt);
-    post.composer.render();
+    if (v3 && uniforms && streamer && v3Meta) {
+      v3.render(camera, scene, daylight, uniforms, v3Meta, streamer.group, streamer.foliageInUse, (now - t0) / 1000,
+        { bloomIntensity: post.bloom.intensity, dof: post.dof() });
+      daylight.shadowRendered();
+    } else post.composer.render();
     drawnWorld.copy(camera.matrixWorld); drawnProjection.copy(camera.projectionMatrix); drawnTarget.copy(controls.target);
     drawnVisibility = visibility; renderDirty = false;
     if (settleFrames > 0) settleFrames--;
@@ -397,7 +441,7 @@ renderer.setAnimationLoop((now) => {
   stats.update(now, streamer, camera, rendered);
 });
 
-window.__three = { performanceProfile, meshlets, get farField() { return farField; }, get visibility() { return visibility; }, camera, controls, nav, bar, scene, renderer, flyTo, setHour, setDay, map, daylight, post, frameAll };
+window.__three = { performanceProfile, meshlets, get v3() { return v3; }, get farField() { return farField; }, get visibility() { return visibility; }, camera, controls, nav, bar, scene, renderer, flyTo, setHour, setDay, map, daylight, post, frameAll };
 
 // In-browser render benchmark (?bench=1): for devices the Playwright harness cannot drive (src/bench/benchMode.ts).
 if (qs.has('bench')) {
