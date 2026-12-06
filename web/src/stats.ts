@@ -19,6 +19,8 @@ export class Stats {
   private count = 0;
   private previous = 0;
   private refreshed = 0;
+  // Renderer-specific lines (main.ts): the active renderer, its GPU timings and counters.
+  info: (() => (string | false)[]) | null = null;
 
   constructor() {
     this.box.hidden = true;
@@ -74,6 +76,8 @@ export class Stats {
     this.frustum.setFromProjectionMatrix(this.matrix);
     let base = 0, foliage = 0, resident = 0, active = 0;
     let activeVoxels = 0, frustumVoxels = 0;
+    // Renderer v3 draws on its own canvas, so three.js never renders the tiles to update their world matrices.
+    streamer?.group.updateMatrixWorld();
     if (streamer) for (const node of streamer.nodes.values()) {
       if (!node.mesh) continue;
       resident++;
@@ -87,6 +91,7 @@ export class Stats {
     const memory = streamer?.memory;
     const heap = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
     this.values.textContent = [
+      ...(this.info?.() ?? []).filter((l): l is string => typeof l === 'string'),
       `Frustum tiles    ${base + foliage} (${base} base + ${foliage} foliage)`,
       `Active/resident ${active} / ${resident}`,
       `Voxels active ~ ${number.format(activeVoxels)}`,
@@ -95,7 +100,6 @@ export class Stats {
       `  Query / pending ${mib(memory?.query ?? 0)} / ${mib(memory?.pending ?? 0)}`,
       `GPU geometry ~  ${mib(memory?.geometry ?? 0)}`,
       `JS heap         ${heap ? mib(heap.usedJSHeapSize) : 'unavailable'}`,
-      'Total VRAM      unavailable in WebGL',
     ].join('\n');
   }
 }

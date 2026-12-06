@@ -14,6 +14,8 @@ export const F = {
 
 export interface FrameOptions {
   debugClusters: boolean;
+  // F4: tint tiles by LOD (v1's colours).
+  debugLod?: boolean;
   occlusion: boolean;
   shadows: boolean;
   ao: boolean;
@@ -112,7 +114,8 @@ export class FrameBlock {
     d[F.options + 1] = options.occlusion ? 1 : 0;
     // w: nothing solid above this height (rays rising past it escape).
     d.set([options.shadows ? 1 : 0, options.ao ? 1 : 0, options.aoRadius, meta.H + 2], F.shadow);
-    d.set([options.swr ? 1 : 0, options.swrExtent, 0, 0], F.raster);
+    // z: the F4 LOD view.
+    d.set([options.swr ? 1 : 0, options.swrExtent, options.debugLod ? 1 : 0, 0], F.raster);
     // v2's BloomEffect settings (web/src/post.ts); its intensity follows the daylight.
     d.set([options.bloom ? post.bloomIntensity : 0, 0.92, 0.15, 0.55], F.bloom);
     const dof = post.dof;

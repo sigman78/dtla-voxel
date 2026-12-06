@@ -90,6 +90,7 @@ renderer.domElement.addEventListener('webglcontextrestored',()=>{daylight.restor
 const nav = new Nav(camera, controls, renderer.domElement, (v) => flyTo(v));
 const bar = new Bar({ days: DAYS, onDay: (d) => { setDay(d); share(); }, onHour: (h) => { setHour(h); share(); } });
 const stats = new Stats();
+stats.info = rendererInfo;
 const map = new THREE.Box3();
 const selectionLight = new THREE.Vector3();
 const tiltShift = qs.get('tilt') !== '0' && (innerWidth >= 600 || qs.get('tilt') === '1');
@@ -109,9 +110,57 @@ let lodFoliageMaterial: THREE.Material | null = null;
 let renderDirty = true;
 const lodLegend = el('aside', 'lod-legend', `<b>Tile LOD · F4 to hide</b>${LOD_DEBUG_COLORS.map(([s, color]) => `<span><i style="background:${color}"></i>${s} m</span>`).join('')}`);
 lodLegend.hidden = true;
+// F3: the active renderer and what it can report about the frame.
+const gpuName = (() => {
+  const gl = renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
+  let s = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+  // ANGLE wraps it: "ANGLE (Intel, Intel(R) UHD Graphics 770 (0x00004680) Direct3D11 vs_5_0 ps_5_0, D3D11)".
+  const m = /^ANGLE \((.*)\)$/.exec(s);
+  if (m) { const parts = m[1].split(', '); s = parts[1] ?? parts[0]; }
+  return s.replace(/^ANGLE Metal Renderer: /, '').replace(/\s*\(0x[0-9a-f]+\)/i, '').replace(/\s+(Direct3D|vs_|OpenGL).*$/, '').trim();
+})();
+function rendererInfo(): (string | false)[] {
+  const ms = (v: number) => v.toFixed(2);
+  const n = (v: number) => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(v);
+  const c = renderer.domElement, common = [
+    `GPU             ${gpuName.slice(0, 26)}`,
+    `Canvas          ${c.width} x ${c.height} @ ${renderer.getPixelRatio().toFixed(2)}x`,
+    `Profile         ${performanceProfile.name}`,
+  ];
+  if (v3) {
+    const s = v3.stats, o = v3.options;
+    const geo = s.cullMs + s.geometryMs + s.hizMs + s.phase2Ms + s.swrMs, post = s.bloomMs + s.dofMs + s.compositeMs + s.smaaMs;
+    const total = geo + s.lightingMs + s.shadeMs + post;
+    return ['Renderer        v3 WebGPU (Rust/wasm)', ...common,
+      total > 0 ? `GPU frame       ${ms(total)} ms` : 'GPU timing      unavailable',
+      total > 0 && `  geometry ${ms(geo)}  light ${ms(s.lightingMs)}`,
+      total > 0 && `  shade ${ms(s.shadeMs)}  post ${ms(post)}`,
+      total > 0 && `  bloom ${ms(s.bloomMs)} dof ${ms(s.dofMs)} comp ${ms(s.compositeMs)}`,
+      total > 0 && `  smaa ${ms(s.smaaMs)}`,
+      `Clusters        ${n(s.baseClusters + s.foliageClusters)} drawn`,
+      `  ${n(s.occludedClusters)} occluded, ${n(s.phase2Clusters)} in phase 2`,
+      `Quads drawn     ${n(s.baseQuads + s.foliageQuads)}`,
+      `Light           ${o.shadows ? 'RT sun' : 'no sun'}, ${o.ao ? 'RT AO' : 'no AO'}, ${o.accumulate ? `hist ${v3.history}` : 'no accum'}`,
+      `Depth of field  ${!o.dof ? 'off' : o.dofLens ? `lens x${o.dofScale}` : 'v2 blur'}`,
+      ''];
+  }
+  const fellBack = rendererChoice === 'v3' ? ' (no WebGPU)' : '';
+  if (visibility) {
+    return [`Renderer        v2 WebGL2${fellBack}`, ...common,
+      `Shading         ${visibility.enabled ? 'visibility buffer' : 'forward (compiling)'}`,
+      `Tiles drawn     ${visibility.stats.tiles}`,
+      `Occlusion       ${visibility.occlusion?.enabled ? 'GPU Hi-Z' : 'off'}`,
+      'GPU timing      with ?bench=1', ''];
+  }
+  return [`Renderer        v1 WebGL2 forward${fellBack}`, ...common, 'GPU timing      with ?bench=1', ''];
+}
+
 function applyDebugLod() {
   renderDirty = true;
-  if (!streamer || !uniforms) return;
+  // v2 and v3 shade tiles in their own passes: they tint by LOD there. v1 swaps tile materials.
+  if (visibility) visibility.lodDebug = debugLod;
+  if (v3) v3.options.debugLod = debugLod;
+  if (visibility || v3 || !streamer || !uniforms) return;
   const mode = meshlets ? 'pool' as const : streamer.packed;
   if (debugLod) lodMaterials ??= new Map(LOD_DEBUG_COLORS.map(([s, color]) => [s, makeVoxelMaterial(uniforms!, mode, color, performanceProfile)]));
   if (debugLod) lodFoliageMaterial ??= makeVoxelMaterial(uniforms, mode, LOD_DEBUG_COLORS[0][1], performanceProfile);

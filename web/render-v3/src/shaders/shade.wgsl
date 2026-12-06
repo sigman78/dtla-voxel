@@ -567,6 +567,12 @@ fn fs(@builtin(position) fc: vec4f) -> @location(0) vec4f {
   var c = shade(world, vn, ao, diffuse_color, sun_vis, rt_ao);
   let depth = dot(world - frame.cam.xyz, vec3f(frame.sky_warm.w, frame.sky_ground.w, frame.sky_haze.w));
   c = mix(c, frame.fog.rgb, smoothstep(frame.fog.w, frame.misc.x, depth));
+  if (frame.raster.z > 0.5) {
+    // F4: tiles tinted by LOD (log2 of the tile scale; v1's LOD_DEBUG_COLORS, linear).
+    let lod = min((tiles[e.y].y >> 24u) & 127u, 3u);
+    var lc = array<vec3f, 4>(vec3f(0.0561, 0.6939, 0.4342), vec3f(0.0931, 0.3763, 1.0), vec3f(1.0, 0.5089, 0.0595), vec3f(0.8070, 0.1845, 0.7305));
+    c = mix(c, lc[lod] * mix(0.65, 1.0, ao), 0.7);
+  }
   if (frame.options.x > 0.5) {
     // Debug: cluster colours.
     let hc = hash12(vec2f(f32(e.x & 4095u), f32(e.x >> 12u)));
