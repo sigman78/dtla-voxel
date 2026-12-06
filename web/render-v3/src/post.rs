@@ -1,6 +1,6 @@
 //! Post-processing after shading, as the v2 chain (web/src/post.ts): bloom (shaders/bloom.wgsl),
-//! composite with the depth blur, tone mapping and grading (shaders/composite.wgsl), and SMAA
-//! (shaders/smaa.wgsl).
+//! depth of field at half resolution (shaders/dof.wgsl), composite with the depth of field, tone
+//! mapping and grading (shaders/composite.wgsl), and SMAA (shaders/smaa.wgsl).
 
 use crate::{entry_buffer, entry_view, module, texture, ts_r, uniform};
 
@@ -15,6 +15,11 @@ struct Targets {
     up: Vec<wgpu::TextureView>,
     // Down passes, then up passes from the smallest.
     bloom_groups: Vec<wgpu::BindGroup>,
+    // Depth of field: the half-resolution copy and the gathered result; groups for down, gather.
+    dof_half: wgpu::TextureView,
+    dof_tiles: wgpu::TextureView,
+    dof_out: wgpu::TextureView,
+    dof_groups: [wgpu::BindGroup; 3],
     comp: wgpu::BindGroup,
     ldr: wgpu::TextureView,
     edges: wgpu::TextureView,
@@ -27,6 +32,9 @@ pub struct Post {
     down_first: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
     up: wgpu::RenderPipeline,
+    dof_down: wgpu::RenderPipeline,
+    dof_tiles: wgpu::RenderPipeline,
+    dof_gather: wgpu::RenderPipeline,
     comp_bgl: wgpu::BindGroupLayout,
     composite: wgpu::RenderPipeline,
     smaa_bgl: wgpu::BindGroupLayout,
@@ -87,7 +95,7 @@ impl Post {
         });
         let comp_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("composite"),
-            entries: &[uniform(0, f), texture(1, f, filt), texture(2, f, filt), sampler(3)],
+            entries: &[uniform(0, f), texture(1, f, filt), texture(2, f, filt), sampler(3), texture(4, f, filt)],
         });
         let smaa_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("smaa"),
@@ -117,6 +125,11 @@ impl Post {
         let down_first = pipe(&bm, &bloom_bgl, "down", hdr, &[("FIRST", 1.0)]);
         let down = pipe(&bm, &bloom_bgl, "down", hdr, &[]);
         let up = pipe(&bm, &bloom_bgl, "up", hdr, &[]);
+        // The depth-of-field passes share the bloom layout (frame, source, an unused support, sampler).
+        let dm = module(device, "dof", include_str!("shaders/dof.wgsl"));
+        let dof_down = pipe(&dm, &bloom_bgl, "down", hdr, &[]);
+        let dof_tiles = pipe(&dm, &bloom_bgl, "tiles", wgpu::TextureFormat::R16Float, &[]);
+        let dof_gather = pipe(&dm, &bloom_bgl, "gather", hdr, &[]);
         let cm = module(device, "composite", include_str!("shaders/composite.wgsl"));
         let composite = pipe(&cm, &comp_bgl, "fs", format, &[]);
         // SMAA needs no frame data: a module of its own, without the shared Frame declarations.
@@ -126,7 +139,7 @@ impl Post {
         let blend = pipe(&sm, &smaa_bgl, "blend", format, &[]);
         let lin = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let pnt = device.create_sampler(&wgpu::SamplerDescriptor::default());
-        Post { bloom_bgl, down_first, down, up, comp_bgl, composite, smaa_bgl, edges, weights, blend, lin, pnt, format, lookup: None, t: None }
+        Post { bloom_bgl, down_first, down, up, dof_down, dof_tiles, dof_gather, comp_bgl, composite, smaa_bgl, edges, weights, blend, lin, pnt, format, lookup: None, t: None }
     }
 
     /// SMAA lookup textures as RGBA8 (postprocessing's area 160 x 560 and search 64 x 16 images).
@@ -169,16 +182,29 @@ impl Post {
             let src = if l == levels as usize - 2 { &down[l + 1] } else { &up[l + 1] };
             bloom_groups.push(group(src, &down[l]));
         }
+        let half_view = |label| tex2d(device, label, half, 1, wgpu::TextureFormat::Rgba16Float).create_view(&Default::default());
+        let (dof_half, dof_out) = (half_view("dof-half"), half_view("dof-out"));
+        // Tiles of 16 x 16 half-resolution pixels (TILE in dof.wgsl).
+        let dof_tiles = tex2d(device, "dof-tiles", (half.0.div_ceil(16), half.1.div_ceil(16)), 1, wgpu::TextureFormat::R16Float).create_view(&Default::default());
+        let dof_groups = [group(hdr, hdr), group(&dof_half, hdr), group(&dof_half, &dof_tiles)];
         let comp = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("composite"),
             layout: &self.comp_bgl,
-            entries: &[entry_buffer(0, frame), entry_view(1, hdr), entry_view(2, &up[0]), wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.lin) }],
+            entries: &[
+                entry_buffer(0, frame), entry_view(1, hdr), entry_view(2, &up[0]),
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.lin) },
+                entry_view(4, &dof_out),
+            ],
         });
         let view = |label, format| tex2d(device, label, (w, h), 1, format).create_view(&Default::default());
         self.t = Some(Targets {
             down,
             up,
             bloom_groups,
+            dof_half,
+            dof_tiles,
+            dof_out,
+            dof_groups,
             comp,
             ldr: view("ldr", self.format),
             edges: view("smaa-edges", wgpu::TextureFormat::Rg8Unorm),
@@ -187,9 +213,11 @@ impl Post {
         });
     }
 
-    /// Bloom (when `bloom`), composite, then SMAA (when `smaa` and the lookup textures are set)
-    /// into `out`. Timestamp pairs: composite 5, bloom 8, SMAA 9.
-    pub fn run(&mut self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, out: &wgpu::TextureView, bloom: bool, smaa: bool, qs: Option<&wgpu::QuerySet>) {
+    /// Bloom (when `bloom`), the half-resolution depth of field (when `dof`), composite, then SMAA
+    /// (when `smaa` and the lookup textures are set) into `out`. Timestamp pairs: composite 5,
+    /// bloom 8, SMAA 9, depth of field 10.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run(&mut self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, out: &wgpu::TextureView, bloom: bool, dof: bool, smaa: bool, qs: Option<&wgpu::QuerySet>) {
         let Some(t) = &mut self.t else { return };
         let smaa = smaa && self.lookup.is_some();
         if smaa && t.smaa.is_none() {
@@ -223,6 +251,22 @@ impl Post {
                 let mut p = pass(enc, "bloom", view, ts);
                 p.set_pipeline(pipe);
                 p.set_bind_group(0, g, &[]);
+                p.draw(0..3, 0..1);
+            }
+        }
+        if dof {
+            let steps = [(&self.dof_down, &t.dof_half), (&self.dof_tiles, &t.dof_tiles), (&self.dof_gather, &t.dof_out)];
+            for (i, (pipe, view)) in steps.into_iter().enumerate() {
+                let ts = qs.and_then(|q| {
+                    (i != 1).then(|| wgpu::RenderPassTimestampWrites {
+                        query_set: q,
+                        beginning_of_pass_write_index: (i == 0).then_some(20),
+                        end_of_pass_write_index: (i == 2).then_some(21),
+                    })
+                });
+                let mut p = pass(enc, "dof", view, ts);
+                p.set_pipeline(pipe);
+                p.set_bind_group(0, &t.dof_groups[i], &[]);
                 p.draw(0..3, 0..1);
             }
         }

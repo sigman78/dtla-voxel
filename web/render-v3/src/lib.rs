@@ -24,6 +24,7 @@ mod swr;
 pub(crate) const FRAME_FLOATS: usize = 236;
 // Frame block offsets the renderer writes or reads (see shaders/common.wgsl).
 const F_BLOOM: usize = 220;
+const F_DOF: usize = 224;
 const F_TEMPORAL: usize = 228;
 const F_AA: usize = 232;
 // Four visible lists (base, foliage; phase 1 and phase 2), each LIST_SIZE clusters.
@@ -34,7 +35,7 @@ pub(crate) const SLOT_CAPACITY: u64 = 1 << 20;
 const ARGS_WORDS: u64 = 44; // 32..43: ray-tracing step counters (diagnostics, frame aa.y)
 // Timestamp pairs: cull, geometry, hi-z, lighting, shade, composite, occlusion phase 2 (cull + draw),
 // compute rasterization (phase 1 raster + merge), bloom, SMAA.
-pub(crate) const QUERIES: u32 = 20;
+pub(crate) const QUERIES: u32 = 22;
 const READBACK_BYTES: u64 = QUERIES as u64 * 8 + ARGS_WORDS * 4;
 
 pub(crate) const COMMON: &str = include_str!("shaders/common.wgsl");
@@ -684,7 +685,9 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         let (bloom, smaa) = (self.frame_data[F_BLOOM] > 0.0, self.frame_data[F_AA] > 0.5);
-        self.post.run(&self.device, &mut enc, &view, bloom, smaa, qs);
+        // The lens depth of field (dof.w) runs its half-resolution passes; v2's blur is all in composite.
+        let dof = self.frame_data[F_DOF + 1] > 0.0 && self.frame_data[F_DOF + 3] > 0.5;
+        self.post.run(&self.device, &mut enc, &view, bloom, dof, smaa, qs);
         // Statistics: timestamps and cull counters into a free readback buffer (skipped when all are in flight).
         let slot = self.readbacks.iter().position(|r| !*r.busy.borrow());
         if let Some(i) = slot {

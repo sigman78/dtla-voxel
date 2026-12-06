@@ -3,10 +3,11 @@
 <title>DTLA renderer v3: WebGPU, Rust/wasm, ray-traced lighting</title>
 <style>
 :root{color-scheme:light dark;font:16px/1.65 system-ui,sans-serif}body{max-width:1120px;margin:40px auto;padding:0 24px}h1{line-height:1.2}h2{margin-top:2.5em}h3{margin-top:1.8em}a{color:#3689ce}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;vertical-align:top;border-bottom:1px solid #8885;padding:10px}th{background:#8881}td.n,th.n{text-align:right}code,pre{background:#8881}pre{padding:16px;overflow:auto}.lead{font-size:1.2em}.note{border-left:4px solid #3689ce;padding:12px 18px;background:#3689ce0b}.warn{border-left:4px solid #c9822b;padding:12px 18px;background:#c9822b10}.table{overflow-x:auto}small,.muted{opacity:.75}li{margin:.45em 0}.good{font-weight:600}@media print{body{max-width:none;font-size:11px}a{color:inherit}table{break-inside:avoid}}
+figure{margin:1.2em 0}figure img{max-width:100%;height:auto;display:block}figcaption{font-size:.9em;opacity:.8}
 </style>
 <h1>Renderer v3: WebGPU in Rust, GPU-driven culling and ray-traced sun shadows and AO</h1>
 <p class="lead">Renderer v3 moves the GPU side of the v2 renderer into Rust (wgpu, compiled to wasm) on WebGPU. It keeps v2's meshlets and visibility buffer, and adds GPU-driven culling with indirect draws, two-phase Hi-Z occlusion, and ray-traced sun shadows and ambient occlusion traced through the streamed voxel columns.</p>
-<p class="lead">With M4, v3 has v2's whole post chain (bloom, depth blur, grade, SMAA) and accumulates its ray-traced light over frames. On the reference integrated GPU a full v3 frame at 13:00 takes 17.6-25.0 ms against v2's 33-45 ms: 1.64-2.07x faster, on the same work (1.45-1.99x at 16:00, after the low-sun work). On an RTX 4080 v3 is 1.2-3.6x faster. A low sun stays v3's expensive case. M5 (far-field impostors) was measured and not built: with this camera, an impostor goes stale within one frame of any camera motion.</p>
+<p class="lead">With M4, v3 has v2's whole post chain (bloom, depth blur, grade, SMAA) and accumulates its ray-traced light over frames. On the reference integrated GPU a full v3 frame at 13:00 takes 17.6-25.0 ms against v2's 33-45 ms: 1.64-2.07x faster, on the same work (1.45-1.99x at 16:00, after the low-sun work). On an RTX 4080 v3 is 1.2-3.6x faster. A low sun stays v3's expensive case. The depth of field is now a thin lens, with foreground spill and bokeh discs, at about the cost of v2's blur ported to v3. M5 (far-field impostors) was measured and not built: with this camera, an impostor goes stale within one frame of any camera motion.</p>
 <p>Working record, 5 December 2026, branch <code>feat/render-v3</code>. v3 is opt-in through <code>?renderer=v3</code> and falls back to v2 when WebGPU or the wasm module is unavailable (checked). v2 stays the desktop default, <code>?renderer=v1</code> still works, and the mobile profile stays on v1. Raw aggregates: <a href="measurements/render-v3/">measurements/render-v3/</a>.</p>
 
 <h2 id="plan">Plan and status</h2>
@@ -121,7 +122,7 @@
 <li><b>Ray-traced lighting</b> (compute, half resolution): sun visibility and AO into one of two RGBA32F targets, with the sample's plane key and sample counts, blended into last frame's reprojected result (the other target).</li>
 <li><b>Shade</b> (full screen): decodes each pixel's quad and its exact position on the quad's plane, evaluates the voxel material and three.js-equivalent physical lighting, and gathers ray-traced light 3 x 3 from samples on the same plane. Alpha carries the pixel's depth-blur radius.</li>
 <li><b>Bloom</b>: v2's mip-chain blur (8 levels from half resolution).</li>
-<li><b>Composite</b>: depth blur, bloom, PBR Neutral tonemap, sRGB, saturation, contrast, vignette.</li>
+<li><b>Composite</b>: depth of field (the lens's half-resolution passes run before it; see <a href="#dof">Depth of field</a>), bloom, PBR Neutral tonemap, sRGB, saturation, contrast, vignette.</li>
 <li><b>SMAA</b>: edges, blending weights, blend into the canvas (v2's preset).</li>
 </ol>
 <p>Sources: <code>web/render-v3/</code> (Rust crate and WGSL), <code>web/src/v3/</code> (TypeScript glue), and the build step <code>web/tools/build-wasm.mjs</code>.</p>
@@ -267,6 +268,34 @@ No stale silhouettes or shadows remain after a jump. Frame 1 is within about 2 d
 </table></div>
 <p>At 17:00 the sun has faded and only AO is traced, so nothing changes. At 22:00 the moon is traced like the sun. Raw: <a href="measurements/render-v3/lowsun/">lowsun/bench-13/16/17/22.json</a>.</p>
 
+<h2 id="dof">Depth of field as a lens</h2>
+<p>M4 ported v2's depth blur unchanged. It reads as blur on the surfaces rather than a lens, for four reasons. Its radius grows with the logarithm of distance over focus and stops at 5 px (at 1000 px height). It is a gather only: a blurred pixel averages its neighbours, so a blurred foreground never spreads over a sharp background, and silhouettes stay hard. Every tap has the same weight, so a bright light becomes a smudge, not a disc. And it blurs the HDR image before bloom, so only the bloom halo is soft. v3 now has its own depth of field, a thin lens, on by default; <code>&amp;v3dof=tilt</code> keeps v2's blur. It deliberately deviates from v2, so it is judged by eye and by cost, not by SSIM against v2.</p>
+<ul>
+<li><b>Circle of confusion.</b> Shading writes a signed radius per pixel: strength x K x (1 - focus / distance), negative in front of the focus, with an in-focus band of 0.12 subtracted from |1 - focus / distance|. Without the band, City Hall's top (140 m above the focus point, so nearer) blurred; v2 keeps the subject's whole plane sharp, and so does the band. K is 1.7 x v2's largest radius, which gives the same blur as v2 at 2.5 x the focus distance; beyond it the lens blurs more (up to 7.5 px against 5), and the foreground up to twice that. <code>&amp;v3dofk=X</code> sets the 1.7.</li>
+<li><b>Half resolution</b> (<code>dof.wgsl</code>). A down pass keeps the strongest CoC of each 2 x 2 (an average across a near / far edge would read as in focus) and averages the colours that agree with it. A tile pass records the nearest CoC of each 16 x 16 block. The gather has two loops. The own blur takes about two taps per pixel of the disc (6-32); a tap counts when its CoC reaches the centre, and a tap behind the centre counts only up to twice the centre's CoC, so a blurred background does not spread over a nearer subject. The near loop runs only when the surrounding tiles hold a layer clearly in front with at least 6 px of blur, and samples only as far as that blur reaches; each such tap spreads its light over its own disc, so it covers (tap area / its disc area) of the centre. Colours stay linear HDR, so lights open into discs.</li>
+<li><b>Composite</b>. Radii under 2.5 px gather at full resolution (12 taps): a half-resolution image cross-faded with the sharp one reads as a double image there. Above 2.5 px, and where a near layer spills over, composite takes a small tent over the half-resolution result. Pixels that are sharp and have no spill read one extra tap.</li>
+</ul>
+<figure><a href="img/render-v3-dof-civic.jpg"><img src="img/render-v3-dof-civic.jpg" alt="Civic Center at 13:00, v2's depth blur on the left and the lens on the right"></a><figcaption>Civic Center, 13:00: v2's depth blur (left), the lens (right).</figcaption></figure>
+<figure><a href="img/render-v3-dof-edge.jpg"><img src="img/render-v3-dof-edge.jpg" alt="A blurred foreground tower at Bunker Hill: hard silhouette with v2's blur, soft silhouette over a sharp background with the lens"></a><figcaption>Bunker Hill, 2x: the foreground tower's silhouette spreads over the sharp building behind it (right); with v2's blur it stays hard (left).</figcaption></figure>
+<figure><a href="img/render-v3-dof-lights.jpg"><img src="img/render-v3-dof-lights.jpg" alt="Street lights beyond the focus at 22:00: smudges with v2's blur, round discs with the lens"></a><figcaption>Civic Center at 22:00, 2x: street lights beyond the focus open into discs (right).</figcaption></figure>
+<h3>Cost (UHD 770, 13:00, post chain)</h3>
+<div class="table"><table>
+<tr><th>View</th><th class="n">v2's blur in v3: post</th><th class="n">Lens: post</th><th class="n">of which lens passes / composite</th><th class="n">Frame, tilt / lens</th></tr>
+<tr><td>Overview</td><td class="n">6.15</td><td class="n">6.17</td><td class="n">0.98 / 1.13</td><td class="n">17.63 / 17.65</td></tr>
+<tr><td>Civic Center</td><td class="n">6.05</td><td class="n">6.81</td><td class="n">0.80 / 1.74</td><td class="n">23.15 / 23.93</td></tr>
+<tr><td>Bunker Hill</td><td class="n">6.29</td><td class="n">6.65</td><td class="n">1.11 / 1.56</td><td class="n">25.07 / 25.45</td></tr>
+<tr><td>Street level</td><td class="n">6.89</td><td class="n">6.42</td><td class="n">0.93 / 1.72</td><td class="n">19.93 / 19.48</td></tr>
+</table></div>
+<p>The lens costs -0.5 to +0.8 ms per frame against v2's blur ported to v3; v2's own depth-of-field pass is 1.8-3.2 ms. Raw: <a href="measurements/render-v3/dof/">dof/bench-lens.json, bench-tilt.json</a>.</p>
+<h3>Steps that did not work</h3>
+<ul>
+<li>One gather of 48 taps spread over the largest CoC: a pixel with a small CoC got about three taps within reach, and lit windows broke into blocks. Hence the separate own and near loops.</li>
+<li>Near spill from any layer in front: layers only slightly nearer, with small blur, were within reach of two or three taps, each weighted up to 16, and pasted half-resolution blocks over sharp facades. Hence the 6 px minimum.</li>
+<li>The first working version cost 2.6-3.2 ms in its passes: every pixel ran the near loop over the full reach, and the own loop always took 32 taps. The tiles and the area-scaled own loop bring it to 0.8-1.1 ms.</li>
+<li>A full-resolution path up to 4 px (16 taps): bright windows showed as separate copies. At 2.5 px, 12 taps are dense enough, and composite went from 2.02 to 1.73 ms at Civic Center.</li>
+</ul>
+<p>Not changed: the optional blur-aware LOD (<code>?blurlod=</code>, off by default) still uses v2's radius. Between about 1.7 and 3.5 x the focus distance, the lens blurs less than v2 (3.2 against 4.0 px at 2 x), so with that option on, detail there could be coarser than the lens hides.</p>
+
 <h2 id="impostors">M5: far-field impostors (measured, not built)</h2>
 <p>An impostor replaces a distant tile's geometry with an image of it captured earlier. It saves time only if the image stays valid for several frames, so the question is how fast distant tiles go stale when the camera moves. Both checks below come before any implementation; the answer is that they go stale within a single frame.</p>
 <h3>Upper bound</h3>
@@ -314,7 +343,7 @@ No stale silhouettes or shadows remain after a jump. Frame 1 is within about 2 d
 <li>Motion probe: <code>node tools/probe-motion.mjs out-dir [hour] [views]</code> (still, jump and sustained-motion PSNR per configuration, against a 62-sample reference).</li>
 <li><code>&amp;v3far=D</code> and <code>&amp;v3near=D</code> leave out tiles farther or nearer than D metres (horizontal distance; diagnostics for far-field bounds).</li>
 <li><code>&amp;v3aor=N</code> sets the AO radius in metres (default 6), and <code>&amp;v3debug=1</code> tints by cluster.</li>
-<li><code>&amp;v3bloom=0</code>, <code>&amp;v3dof=0</code> (or v2's <code>&amp;tilt=0</code>) and <code>&amp;v3aa=0</code> turn off bloom, the depth blur and SMAA. <code>&amp;v3accum=0</code> turns off accumulation of the ray-traced light, and <code>&amp;v3hist=N</code> sets its history length (default 32, at most 62).</li>
+<li><code>&amp;v3bloom=0</code>, <code>&amp;v3dof=0</code> (or v2's <code>&amp;tilt=0</code>) and <code>&amp;v3aa=0</code> turn off bloom, the depth of field and SMAA. <code>&amp;v3dof=tilt</code> uses v2's depth blur instead of the lens; <code>&amp;v3dofk=X</code> scales the lens blur (default 1.7). <code>&amp;v3accum=0</code> turns off accumulation of the ray-traced light, and <code>&amp;v3hist=N</code> sets its history length (default 32, at most 62).</li>
 <li>Accumulation probe: <code>node tools/probe-accum.mjs civic,street out-dir</code> (converge, orbit 20 degrees, capture frames 1-32 after the jump, with and without accumulation).</li>
 <li>Benchmark: <code>URL=http://localhost:5177/ node tools/bench-v3.mjs out.json</code>. Options: <code>VIEWS</code>, <code>HOUR</code>, <code>RENDERERS=v2,v3</code>, <code>V3QUERY</code>, <code>V2QUERY</code>, <code>SHOTS=dir</code>.</li>
 <li>Build: <code>npm run build</code> now runs <code>tools/build-wasm.mjs</code> first. It needs:

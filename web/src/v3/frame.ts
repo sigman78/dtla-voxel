@@ -21,9 +21,13 @@ export interface FrameOptions {
   // Experimental compute rasterization of clusters at most swrExtent pixels across.
   swr: boolean;
   swrExtent: number;
-  // Post chain (v2's look): bloom, depth blur (tilt shift), SMAA; temporal accumulation of the traced light.
+  // Post chain (v2's look): bloom, depth of field, SMAA; temporal accumulation of the traced light.
   bloom: boolean;
   dof: boolean;
+  // Depth of field as a thin lens (dof.wgsl); false: v2's depth blur (tilt shift). dofScale: the lens's
+  // background blur relative to v2's largest radius.
+  dofLens: boolean;
+  dofScale: number;
   smaa: boolean;
   rtStats?: boolean;
   rtNoMid?: boolean;
@@ -112,7 +116,7 @@ export class FrameBlock {
     // v2's BloomEffect settings (web/src/post.ts); its intensity follows the daylight.
     d.set([options.bloom ? post.bloomIntensity : 0, 0.92, 0.15, 0.55], F.bloom);
     const dof = post.dof;
-    d.set([dof.focus, options.dof && dof.enabled ? dof.strength : 0, dof.maxPx, camera.near], F.dof);
+    d.set([dof.focus, options.dof && dof.enabled ? dof.strength : 0, options.dofLens ? dof.maxPx * options.dofScale : dof.maxPx, options.dofLens ? 1 : 0], F.dof);
     // x: the frame index, written by the renderer.
     d.set([0, options.accumulate ? 1 : 0, options.accumulate ? post.sunCap : 0, options.accumulate ? post.aoCap : 0], F.temporal);
     d.set([options.smaa ? 1 : 0, options.rtStats ? 1 : 0, options.rtNoMid ? 1 : 0, options.sunInterleave ? 1 : 0], F.aa);

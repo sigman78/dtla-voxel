@@ -400,10 +400,18 @@ fn sky(d: vec3f, ridge_aa: f32) -> vec3f {
 }
 
 // ---- lighting (three.js MeshStandardMaterial, physical) ----
-// Depth-blur radius (px) at a view distance, for composite: by how far, in ratio, the distance is
-// from the focus (v2's DepthBlur, web/src/post.ts).
+// Depth-of-field radius (px) at a view distance, for the post passes. Lens (dof.w = 1): a thin
+// lens's circle of confusion, proportional to 1 - focus / distance, less an in-focus band of 0.12
+// (as v2 keeps the subject's whole plane sharp: a tower's top as much as its base); signed,
+// negative in front of the focus, from the far limit (strength x dof.z) to twice that in front.
+// Otherwise v2's DepthBlur (web/src/post.ts): by how far, in ratio, the distance is from the focus.
 fn blur_px(d: f32) -> f32 {
   if (frame.dof.y <= 0.0) { return 0.0; }
+  if (frame.dof.w > 0.5) {
+    let k = frame.dof.y * frame.dof.z;
+    let x = 1.0 - frame.dof.x / max(d, 1e-3);
+    return clamp(k * sign(x) * max(abs(x) - 0.12, 0.0), -2.0 * k, k);
+  }
   return frame.dof.y * frame.dof.z * smoothstep(0.12, 0.9, abs(log(max(d, 1e-3) / frame.dof.x)));
 }
 

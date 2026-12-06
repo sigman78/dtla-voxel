@@ -76,10 +76,11 @@ async function open(view, renderer) {
         const s = T.v3.stats;
         rec('cull', s.cullMs); rec('geometry', s.geometryMs); rec('hiz', s.hizMs); rec('lighting', s.lightingMs);
         rec('shade', s.shadeMs); rec('composite', s.compositeMs); rec('phase2', s.phase2Ms); rec('swr', s.swrMs); rec('swrClusters', s.swrClusters);
-        rec('bloom', s.bloomMs); rec('smaa', s.smaaMs);
+        rec('bloom', s.bloomMs); rec('smaa', s.smaaMs); rec('dof', s.dofMs ?? 0);
         const scene = s.cullMs + s.geometryMs + s.hizMs + s.phase2Ms + s.swrMs + s.lightingMs + s.shadeMs;
-        rec('scene', scene); rec('post', s.bloomMs + s.compositeMs + s.smaaMs);
-        rec('frame', scene + s.bloomMs + s.compositeMs + s.smaaMs);
+        const post = s.bloomMs + (s.dofMs ?? 0) + s.compositeMs + s.smaaMs;
+        rec('scene', scene); rec('post', post);
+        rec('frame', scene + post);
         rec('clusters', s.baseClusters + s.foliageClusters); rec('quads', s.baseQuads + s.foliageQuads); rec('tested', s.testedClusters);
         rec('occluded', s.occludedClusters); rec('phase2Clusters', s.phase2Clusters); rec('cpu', T.v3.cpuMs);
         requestAnimationFrame(tick);
@@ -138,7 +139,7 @@ try {
       await context.close();
       const g = k => summary[k]?.median?.toFixed(2) ?? '-';
       console.log(view, renderer, renderer === 'v3'
-        ? `scene ${g('scene')} (cull ${g('cull')} geo ${g('geometry')} swr ${g('swr')} [${g('swrClusters')}] hiz ${g('hiz')} p2 ${g('phase2')} light ${g('lighting')} shade ${g('shade')}) post ${g('post')} (bloom ${g('bloom')} composite ${g('composite')} smaa ${g('smaa')}) frame ${g('frame')} clusters ${g('clusters')} (p2 ${g('phase2Clusters')}, occluded ${g('occluded')}) quads ${g('quads')} cpu ${g('cpu')}`
+        ? `scene ${g('scene')} (cull ${g('cull')} geo ${g('geometry')} swr ${g('swr')} [${g('swrClusters')}] hiz ${g('hiz')} p2 ${g('phase2')} light ${g('lighting')} shade ${g('shade')}) post ${g('post')} (bloom ${g('bloom')} dof ${g('dof')} composite ${g('composite')} smaa ${g('smaa')}) frame ${g('frame')} clusters ${g('clusters')} (p2 ${g('phase2Clusters')}, occluded ${g('occluded')}) quads ${g('quads')} cpu ${g('cpu')}`
         : `scene ${g('scene')} ssao ${g('ssao')} bloom ${g('bloom')} dof ${g('dof')} final ${g('final')}`, `tiles ${info.keys.length}`, errors.length ? `ERRORS ${errors.length}` : '');
     }
     if (runs.v2 && runs.v3) {

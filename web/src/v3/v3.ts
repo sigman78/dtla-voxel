@@ -20,7 +20,7 @@ import type { TileStreamer } from '../stream';
 
 export interface V3Stats {
   cullMs: number; geometryMs: number; hizMs: number; lightingMs: number; shadeMs: number; compositeMs: number; phase2Ms: number; swrMs: number;
-  bloomMs: number; smaaMs: number;
+  bloomMs: number; smaaMs: number; dofMs: number;
   // Drawn clusters: phase 1 (or without occlusion) and phase 2 (newly visible), base and foliage.
   baseClusters: number; foliageClusters: number; phase2Clusters: number; baseQuads: number; foliageQuads: number;
   testedClusters: number; tiles: number; occludedClusters: number; swrClusters: number;
@@ -32,7 +32,7 @@ export class V3 {
   readonly canvas: HTMLCanvasElement;
   readonly frameBlock = new FrameBlock();
   options: FrameOptions = { debugClusters: false, occlusion: false, shadows: false, ao: false, aoRadius: 6, swr: false, swrExtent: 32,
-    bloom: true, dof: true, smaa: true, accumulate: true, sunInterleave: true };
+    bloom: true, dof: true, dofLens: true, dofScale: 1.7, smaa: true, accumulate: true, sunInterleave: true };
   // Accumulated ray-traced light keeps up to this many samples per pixel (at most 62).
   history = 32;
   // While the camera moves, history is resampled every frame and blurs; keep fewer samples.
@@ -204,10 +204,10 @@ export class V3 {
   }
 
   get stats(): V3Stats {
-    const s = this.r.stats(), a = (i: number) => s[10 + i];
+    const s = this.r.stats(), a = (i: number) => s[11 + i];
     return {
       cullMs: s[0], geometryMs: s[1], hizMs: s[2], lightingMs: s[3], shadeMs: s[4], compositeMs: s[5], phase2Ms: s[6], swrMs: s[7],
-      bloomMs: s[8], smaaMs: s[9],
+      bloomMs: s[8], smaaMs: s[9], dofMs: s[10],
       baseClusters: a(1) + a(11), foliageClusters: a(6) + a(16), phase2Clusters: a(11) + a(16), baseQuads: a(20), foliageQuads: a(21),
       testedClusters: a(22), tiles: a(23), occludedClusters: a(24), swrClusters: a(26) + a(29),
       rtCounters: [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43].map(a),
